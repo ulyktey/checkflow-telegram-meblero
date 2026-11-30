@@ -14,6 +14,7 @@ from shared.project_store import (
     assign_media_project,
     assign_text_message_to_project,
     create_project,
+    delete_project,
     delete_unassigned_text_message,
     ignore_text_message,
     list_projects,
@@ -107,6 +108,11 @@ async def archive_project_route(project_id: int) -> Any:
 @router.post("/projects/{project_id}/restore")
 async def restore_project_route(project_id: int) -> Any:
     return await _call(set_project_archived, "Could not restore project.", "project", project_id, False)
+
+
+@router.delete("/projects/{project_id}")
+async def delete_project_route(project_id: int) -> Any:
+    return await _call(delete_project, "Could not delete project.", "project", project_id)
 
 
 @router.get("/unassigned")

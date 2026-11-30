@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import re
+import logging
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text
 
 from shared.audit import engine
+from shared.config import settings
+
+logger = logging.getLogger("receipt_inbox.projects")
 
 
 class ProjectStoreError(ValueError):
@@ -248,6 +253,96 @@ def set_project_archived(project_id: int, is_archived: bool) -> dict[str, Any]:
         if not row:
             raise ProjectStoreError("project_not_found", 404)
     return {"id": int(row["id"]), "name": row["name"], "is_archived": bool(row["is_archived"])}
+
+
+def delete_project(project_id: int) -> dict[str, Any]:
+    """Delete a project, its receipt records, and associated original image files."""
+    storage_keys: list[str] = []
+    freed_bytes = 0
+    deleted_text_receipts = 0
+    deleted_source_messages = 0
+    with engine.begin() as connection:
+        if not connection.execute(text("SELECT 1 FROM projects WHERE id = :id FOR UPDATE"), {"id": project_id}).first():
+            raise ProjectStoreError("project_not_found", 404)
+        media_rows = connection.execute(
+            text("""SELECT media.id, media.storage_key
+                   FROM media_files media
+                   LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
+                   WHERE COALESCE(review.project_id, media.project_id) = :id
+                   FOR UPDATE OF media"""), {"id": project_id}
+        ).mappings().all()
+        media_ids = [int(row["id"]) for row in media_rows]
+        storage_keys = [row["storage_key"] for row in media_rows]
+        source_message_ids = [int(row[0]) for row in connection.execute(
+            text("""SELECT DISTINCT message.id
+                   FROM telegram_messages message
+                   LEFT JOIN media_files media ON media.telegram_message_id = message.id
+                   LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
+                   WHERE COALESCE(review.project_id, media.project_id) = :id
+                      OR EXISTS (SELECT 1 FROM text_receipts receipt
+                                 WHERE receipt.telegram_message_row_id = message.id AND receipt.project_id = :id)"""),
+            {"id": project_id},
+        ).all()]
+        if media_ids:
+            # Exact duplicate rows may point at an image being removed.
+            connection.execute(
+                text("UPDATE media_files SET exact_duplicate_of_media_id = NULL WHERE exact_duplicate_of_media_id = ANY(:ids)"),
+                {"ids": media_ids},
+            )
+            connection.execute(text("DELETE FROM media_files WHERE id = ANY(:ids)"), {"ids": media_ids})
+        deleted_text_receipts = connection.execute(
+            text("DELETE FROM text_receipts WHERE project_id = :id"), {"id": project_id}
+        ).rowcount or 0
+        if source_message_ids:
+            deletable_messages = connection.execute(
+                text("""SELECT message.id, message.connection_id, message.chat_id, message.message_id
+                       FROM telegram_messages message
+                       WHERE message.id = ANY(:ids)
+                         AND NOT EXISTS (SELECT 1 FROM media_files media WHERE media.telegram_message_id = message.id)
+                         AND NOT EXISTS (SELECT 1 FROM text_receipts receipt WHERE receipt.telegram_message_row_id = message.id)
+                       FOR UPDATE"""),
+                {"ids": source_message_ids},
+            ).mappings().all()
+            if deletable_messages:
+                connection.execute(
+                    text("""INSERT INTO deleted_telegram_messages (connection_id, chat_id, message_id)
+                           VALUES (:connection_id, :chat_id, :message_id)
+                           ON CONFLICT DO NOTHING"""),
+                    [{"connection_id": row["connection_id"], "chat_id": row["chat_id"], "message_id": row["message_id"]}
+                     for row in deletable_messages],
+                )
+                deleted_source_messages = connection.execute(
+                    text("DELETE FROM telegram_messages WHERE id = ANY(:ids)"),
+                    {"ids": [int(row["id"]) for row in deletable_messages]},
+                ).rowcount or 0
+        connection.execute(text("DELETE FROM project_label_events WHERE project_id = :id"), {"id": project_id})
+        row = connection.execute(
+            text("DELETE FROM projects WHERE id = :id RETURNING id, name"), {"id": project_id}
+        ).mappings().first()
+        if not row:
+            raise ProjectStoreError("project_not_found", 404)
+    root = Path(settings.media_root).resolve()
+    deleted_files = 0
+    cleanup_failed_files = 0
+    for storage_key in storage_keys:
+        path = (root / storage_key).resolve()
+        if root not in path.parents:
+            logger.warning("Skip unsafe media cleanup path for deleted project %s", project_id)
+            continue
+        try:
+            exists = path.is_file()
+            size_bytes = path.stat().st_size if exists else 0
+            path.unlink(missing_ok=True)
+            deleted_files += int(exists)
+            if size_bytes:
+                freed_bytes += size_bytes
+        except OSError as exc:
+            cleanup_failed_files += 1
+            logger.warning("Could not remove receipt media for deleted project %s (%s)", project_id, type(exc).__name__)
+    return {"id": int(row["id"]), "name": row["name"], "deleted_image_receipts": len(media_ids),
+            "deleted_text_receipts": int(deleted_text_receipts), "deleted_source_messages": int(deleted_source_messages),
+            "deleted_files": deleted_files,
+            "cleanup_failed_files": cleanup_failed_files, "freed_bytes": freed_bytes}
 
 
 def list_unassigned_media(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:

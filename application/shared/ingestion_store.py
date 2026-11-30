@@ -201,6 +201,13 @@ def persist_source_page(chat_id: str, messages: list[dict[str, Any]], token: UUI
     with engine.begin() as connection:
         _renew_in_transaction(connection, token)
         for message in messages:
+            tombstoned = connection.execute(
+                text("""SELECT 1 FROM deleted_telegram_messages
+                       WHERE connection_id = 1 AND chat_id = :chat_id AND message_id = :message_id"""),
+                {"chat_id": chat_id, "message_id": message["message_id"]},
+            ).first()
+            if tombstoned:
+                continue
             has_media = bool(message["media"])
             result = connection.execute(
                 text(

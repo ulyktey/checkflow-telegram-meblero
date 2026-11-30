@@ -22,6 +22,7 @@ Each feature has a stable number, an English name, its own `spec.md`, and a `tas
 16. [Project Review and Assignment Layout](feature-16-project-review-and-assignment-layout/spec.md)
 17. [Reliable Review, Refresh, and AI Usage](feature-17-review-refresh-and-usage/spec.md)
 18. [Project Excel Export and Pagination](feature-18-project-excel-export-and-pagination/spec.md)
+19. [Project Deletion and Receipt Retention](feature-19-project-deletion-and-receipt-retention/spec.md)
 
 Features 1–12 have implementation work recorded in their evaluation files. Their database-backed, Telegram, Cloudflare Access, provider, and browser acceptance evidence remains environment-dependent and is listed per feature. Feature 4 includes a later-poll context refresh so nearby standalone text can still be associated when it arrives after its album.
 
@@ -30,3 +31,4 @@ Feature 15 uses the configured OpenAI model to classify plain Telegram messages,
 Feature 16 allows text receipts to be moved between projects and presents project accordions and assignment controls in a clear single-column layout with project creation in the page header.
 Feature 17 makes manual refreshes reliable, exposes active extraction processing in review, supports quick receipt reassignment, and records per-model OpenAI token usage and estimated cost in settings.
 Feature 18 adds a selectable project Excel export and scales project summaries with creation-date sorting and configurable pagination.
+Feature 19 adds permanent project deletion that removes its receipt records and original image files to recover storage. Migration 016 adds tombstones so overlapping Telegram polls do not download intentionally deleted messages again.
