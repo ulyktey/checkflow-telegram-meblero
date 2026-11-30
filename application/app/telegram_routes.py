@@ -31,7 +31,6 @@ class VerifyLoginRequest(StrictModel):
 
 class SelectSourceRequest(StrictModel):
     chat_id: str = Field(min_length=1, max_length=80)
-    confirm_change: bool = False
 
 
 class PollingRequest(StrictModel):
@@ -94,30 +93,36 @@ async def list_dialogs() -> dict[str, object]:
         _raise_flow_error(exc)
 
 
-@router.put("/source")
-async def select_source(body: SelectSourceRequest) -> dict[str, object]:
+@router.post("/sources")
+async def add_source(body: SelectSourceRequest) -> dict[str, object]:
     try:
-        source = await telegram_service.select_source(body.chat_id, body.confirm_change)
-        return {"schema_version": "1", "selected_source": source}
+        source = await telegram_service.add_telegram_source(body.chat_id)
+        return {"schema_version": "1", "source": source}
     except telegram_service.TelegramFlowError as exc:
         _raise_flow_error(exc)
 
 
-@router.post("/test")
-async def test_source() -> dict[str, object]:
+@router.delete("/sources/{source_id}")
+async def delete_source(source_id: int) -> dict[str, object]:
     try:
-        return {"schema_version": "1", **await telegram_service.test_source()}
+        await telegram_service.delete_source(source_id)
+        return {"schema_version": "1", "status": "removed"}
     except telegram_service.TelegramFlowError as exc:
         _raise_flow_error(exc)
 
 
-@router.put("/polling")
-async def set_polling(body: PollingRequest) -> dict[str, object]:
+@router.post("/sources/{source_id}/test")
+async def test_source(source_id: int) -> dict[str, object]:
     try:
-        return {
-            "schema_version": "1",
-            **await telegram_service.set_polling(body.enabled, body.interval_minutes),
-        }
+        return {"schema_version": "1", **await telegram_service.test_source(source_id)}
+    except telegram_service.TelegramFlowError as exc:
+        _raise_flow_error(exc)
+
+
+@router.put("/sources/{source_id}/polling")
+async def set_polling(source_id: int, body: PollingRequest) -> dict[str, object]:
+    try:
+        return {"schema_version": "1", **await telegram_service.set_polling(source_id, body.enabled, body.interval_minutes)}
     except telegram_service.TelegramFlowError as exc:
         _raise_flow_error(exc)
 

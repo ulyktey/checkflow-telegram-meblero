@@ -11,10 +11,10 @@ from shared.ingestion_store import get_poll_status, list_recent_albums, request_
 router = APIRouter(prefix="/api/v1", tags=["Ingestion"])
 
 
-@router.post("/poll", status_code=202)
-async def manual_poll() -> Any:
+@router.post("/poll/{source_id}", status_code=202)
+async def manual_poll(source_id: int) -> Any:
     try:
-        result = await run_in_threadpool(request_manual_poll)
+        result = await run_in_threadpool(request_manual_poll, source_id)
     except Exception:
         return JSONResponse(
             status_code=503,
@@ -24,7 +24,7 @@ async def manual_poll() -> Any:
         return {"schema_version": "1", "poll_status": "queued"}
     errors = {
         "telegram_disconnected": (409, "telegram_disconnected", "Connect Telegram before polling."),
-        "source_not_selected": (409, "source_not_selected", "Select a Telegram source before polling."),
+        "source_not_found": (404, "source_not_found", "Telegram source was not found."),
         "poll_in_progress": (409, "poll_in_progress", "A poll is already queued or running."),
     }
     status_code, code, message = errors[result]

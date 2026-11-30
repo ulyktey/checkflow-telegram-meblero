@@ -18,9 +18,11 @@ from shared.telegram_store import (
     get_login_challenge,
     mark_reauth_required,
     save_connection,
+    add_source,
+    list_sources,
+    update_source_polling,
+    remove_source,
     save_login_challenge,
-    save_selected_source,
-    set_polling_config,
     update_challenge_state,
 )
 
@@ -200,12 +202,13 @@ async def list_dialogs() -> list[dict[str, str]]:
         await _close_client(client)
 
 
-async def select_source(chat_id: str, confirm_change: bool) -> dict[str, str]:
+async def add_telegram_source(chat_id: str) -> dict[str, object]:
     current = await _store(get_connection)
     if not current or current["connection_state"] != "connected":
-        raise TelegramFlowError("telegram_disconnected", "Connect Telegram before choosing a source.", 409)
-    if current["selected_chat_id"] and current["selected_chat_id"] != chat_id and not confirm_change:
-        raise TelegramFlowError("source_change_confirmation_required", "Confirm changing the monitored source.", 409)
+        raise TelegramFlowError("telegram_disconnected", "Connect Telegram before adding a source.", 409)
+    existing = await _store(list_sources)
+    if any(source["chat_id"] == chat_id for source in existing):
+        raise TelegramFlowError("source_already_added", "This Telegram source is already monitored.", 409)
 
     client = await _connected_client()
     try:
@@ -221,8 +224,8 @@ async def select_source(chat_id: str, confirm_change: bool) -> dict[str, str]:
             peer_kind = "chat"
         else:
             peer_kind = "user"
-        await _store(
-            save_selected_source,
+        source = await _store(
+            add_source,
             str(selected.id),
             title,
             chat_type,
@@ -230,7 +233,9 @@ async def select_source(chat_id: str, confirm_change: bool) -> dict[str, str]:
             int(selected.entity.id),
             getattr(selected.entity, "access_hash", None),
         )
-        return {"chat_id": str(selected.id), "title": title, "type": chat_type}
+        if not source:
+            raise TelegramFlowError("source_already_added", "This Telegram source is already monitored.", 409)
+        return {"id": int(source["id"]), "chat_id": str(selected.id), "title": title, "type": chat_type}
     except TelegramFlowError:
         raise
     except Exception as exc:
@@ -239,19 +244,20 @@ async def select_source(chat_id: str, confirm_change: bool) -> dict[str, str]:
         await _close_client(client)
 
 
-async def test_source() -> dict[str, object]:
-    current = await _store(get_connection)
-    if not current or not current["selected_chat_id"]:
-        raise TelegramFlowError("source_not_selected", "Select a Telegram source first.", 409)
+async def test_source(source_id: int) -> dict[str, object]:
+    sources = await _store(list_sources)
+    current = next((source for source in sources if int(source["id"]) == source_id), None)
+    if not current:
+        raise TelegramFlowError("source_not_found", "Telegram source was not found.", 404)
     client = await _connected_client()
     try:
         dialogs = await client.get_dialogs(limit=None)
-        selected = next((dialog for dialog in dialogs if str(dialog.id) == current["selected_chat_id"]), None)
+        selected = next((dialog for dialog in dialogs if str(dialog.id) == current["chat_id"]), None)
         if selected is None:
             raise TelegramFlowError("dialog_not_accessible", "Saved source is no longer accessible.", 403)
         latest = await client.get_messages(selected.entity, limit=1)
         return {
-            "source_title": current["selected_chat_title"],
+            "source_title": current["title"],
             "recent_messages_found": len(latest),
             "latest_message_at": latest[0].date.isoformat() if latest else None,
         }
@@ -263,16 +269,23 @@ async def test_source() -> dict[str, object]:
         await _close_client(client)
 
 
-async def set_polling(enabled: bool, interval_minutes: int) -> dict[str, object]:
+async def set_polling(source_id: int, enabled: bool, interval_minutes: int) -> dict[str, object]:
     current = await _store(get_connection)
     if not current or current["connection_state"] != "connected":
         raise TelegramFlowError("telegram_disconnected", "Connect Telegram before changing polling.", 409)
-    if enabled and not current["selected_chat_id"]:
-        raise TelegramFlowError("source_not_selected", "Select a Telegram source before enabling polling.", 409)
     if not 5 <= interval_minutes <= 1440:
         raise TelegramFlowError("validation_error", "Polling interval must be between 5 and 1440 minutes.")
-    await _store(set_polling_config, enabled, interval_minutes)
-    return {"polling_enabled": enabled, "poll_interval_minutes": interval_minutes}
+    if not await _store(update_source_polling, source_id, enabled, interval_minutes):
+        raise TelegramFlowError("source_not_found", "Telegram source was not found.", 404)
+    return {"source_id": source_id, "polling_enabled": enabled, "poll_interval_minutes": interval_minutes}
+
+
+async def delete_source(source_id: int) -> None:
+    result = await _store(remove_source, source_id)
+    if result == "source_not_found":
+        raise TelegramFlowError("source_not_found", "Telegram source was not found.", 404)
+    if result == "poll_in_progress":
+        raise TelegramFlowError("poll_in_progress", "Wait for the current import to finish before removing this source.", 409)
 
 
 async def disconnect() -> None:
@@ -293,31 +306,23 @@ async def disconnect() -> None:
 
 async def status() -> dict[str, object]:
     connection = await _store(get_connection)
+    sources = await _store(list_sources)
     if not connection:
         return {
             "connection_state": "disconnected",
             "phone_hint": None,
-            "selected_source": None,
-            "polling_enabled": False,
-            "poll_interval_minutes": 60,
+            "sources": [],
             "last_successful_poll_at": None,
             "updated_at": None,
-        }
-    selected = None
-    if connection["selected_chat_id"]:
-        selected = {
-            "id": connection["selected_chat_id"],
-            "title": connection["selected_chat_title"],
-            "type": connection["selected_chat_type"],
         }
     return {
         "connection_state": connection["connection_state"],
         "phone_hint": connection["phone_hint"],
-        "selected_source": selected,
-        "polling_enabled": connection["polling_enabled"],
-        "poll_interval_minutes": connection["poll_interval_minutes"],
-        "last_successful_poll_at": connection["last_successful_poll_at"].isoformat()
-        if connection["last_successful_poll_at"] else None,
+        "sources": [{**source,
+                     "last_successful_poll_at": source["last_successful_poll_at"].isoformat() if source["last_successful_poll_at"] else None,
+                     "next_poll_at": source["next_poll_at"].isoformat() if source["next_poll_at"] else None,
+                     "created_at": source["created_at"].isoformat() if source["created_at"] else None}
+                    for source in sources],
         "updated_at": connection["updated_at"].isoformat() if connection["updated_at"] else None,
     }
 

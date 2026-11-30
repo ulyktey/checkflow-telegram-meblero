@@ -3,22 +3,17 @@ import { createRoot } from "react-dom/client";
 import "./style.css";
 
 type Dialog = { id: string; title: string; type: string };
+type TelegramSource = { id: number; chat_id: string; title: string; chat_type: string; polling_enabled: boolean; poll_interval_minutes: number; poll_status: string; last_successful_poll_at?: string | null; next_poll_at?: string | null; last_poll_error_code?: string | null };
 type TelegramStatus = {
   connection_state: string;
   phone_hint: string | null;
-  selected_source: Dialog | null;
-  polling_enabled: boolean;
-  poll_interval_minutes: number;
+  sources: TelegramSource[];
   updated_at: string | null;
 };
 type ProviderSettings = { provider: "openai"; model: string; configured: boolean; credential_source: "workspace" | "environment" | "missing" };
 type OpenAIUsage = { totals: Array<{ model: string; calls: number; input_tokens: number; cached_input_tokens: number; output_tokens: number; cost_usd: number | null }>; daily: Array<{ day: string; model: string; input_tokens: number; output_tokens: number; cost_usd: number | null }> };
 type IngestionStatus = {
-  poll_status: string;
-  last_poll_started_at?: string | null;
-  last_successful_poll_at?: string | null;
-  next_poll_at?: string | null;
-  last_poll_error_code?: string | null;
+  sources: TelegramSource[];
 };
 type AlbumMedia = { id: number; mime_type: string | null; size_bytes: number | null; download_state: string };
 type AlbumMessage = { row_id: number; message_id: number; sent_at: string; text: string | null; media: AlbumMedia[] };
@@ -240,7 +235,7 @@ function App() {
   const [textReceiptDrafts, setTextReceiptDrafts] = React.useState<Record<number, { projectId: string; amount: string }>>({});
   const [dialogs, setDialogs] = React.useState<Dialog[]>([]);
   const [selectedDialog, setSelectedDialog] = React.useState("");
-  const [pollInterval, setPollInterval] = React.useState(60);
+  const [sourceIntervals, setSourceIntervals] = React.useState<Record<number, number>>({});
   const [apiId, setApiId] = React.useState("");
   const [apiHash, setApiHash] = React.useState("");
   const [phone, setPhone] = React.useState("");
@@ -252,12 +247,13 @@ function App() {
   const [message, setMessage] = React.useState("");
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  const pollSuccessMarker = pollStatus?.sources.filter((source) => source.last_successful_poll_at).map((source) => `${source.id}:${source.last_successful_poll_at}`).join("|") ?? "";
+  const pollBusy = pollStatus?.sources.some((source) => source.poll_status === "queued" || source.poll_status === "running") ?? false;
 
   const refreshStatus = React.useCallback(async () => {
     const result = await api<TelegramStatus>("/api/v1/settings/telegram/status");
     setStatus(result);
-    setSelectedDialog(result.selected_source?.id ?? "");
-    setPollInterval(result.poll_interval_minutes ?? 60);
+    setSourceIntervals(Object.fromEntries(result.sources.map((source) => [source.id, source.poll_interval_minutes])));
     const currentPoll = await api<IngestionStatus>("/api/v1/poll/status");
     setPollStatus(currentPoll);
   }, []);
@@ -361,22 +357,22 @@ function App() {
   }, [projects, refreshProjectSummaries]);
 
   React.useEffect(() => {
-    if (pollStatus?.poll_status !== "queued" && pollStatus?.poll_status !== "running") return;
+    if (!pollBusy) return;
     const timer = window.setInterval(() => {
       api<IngestionStatus>("/api/v1/poll/status").then(setPollStatus).catch(() => undefined);
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [pollStatus?.poll_status]);
+  }, [pollBusy]);
 
   React.useEffect(() => {
-    if (pollStatus?.last_successful_poll_at) {
+    if (pollSuccessMarker) {
       void refreshAlbums().catch(() => undefined);
       void refreshProjectData().catch(() => undefined);
       void refreshProjectSummaries().catch(() => undefined);
       void refreshExtractions().catch(() => undefined);
       void refreshReviewQueue().catch(() => undefined);
     }
-  }, [pollStatus?.last_successful_poll_at, refreshAlbums, refreshProjectData, refreshProjectSummaries, refreshExtractions, refreshReviewQueue]);
+  }, [pollSuccessMarker, refreshAlbums, refreshProjectData, refreshProjectSummaries, refreshExtractions, refreshReviewQueue]);
 
   React.useEffect(() => {
     if (extractions.some((item) => ["queued", "processing", "retry_wait"].includes(item.extraction_status))) {
@@ -470,49 +466,45 @@ function App() {
 
   function saveSource() {
     if (!selectedDialog) return;
-    const changed = Boolean(status?.selected_source && status.selected_source.id !== selectedDialog);
     void act(async () => {
-      const save = (confirmChange: boolean) => api(
-        "/api/v1/settings/telegram/source",
-        { method: "PUT", body: JSON.stringify({ chat_id: selectedDialog, confirm_change: confirmChange }) },
+      await api(
+        "/api/v1/settings/telegram/sources",
+        { method: "POST", body: JSON.stringify({ chat_id: selectedDialog }) },
         csrfToken,
       );
-      try { await save(false); }
-      catch (reason) {
-        if (!changed || !(reason instanceof Error) || !reason.message.includes("Підтвердіть зміну джерела")) throw reason;
-        if (!window.confirm("Зміна джерела вплине на наступні імпорти. Зберегти цей чат як нове джерело?")) return;
-        await save(true);
-      }
-      setMessage("Джерело Telegram збережено. Автоматичне опитування поки призупинене.");
+      setSelectedDialog("");
+      setMessage("Джерело Telegram додано. Імпорт історії почнеться під час першої перевірки.");
       await refreshStatus();
     });
   }
 
-  function testSource() {
+  function testSource(sourceId: number) {
     void act(async () => {
       const result = await api<{ recent_messages_found: number; latest_message_at: string | null }>(
-        "/api/v1/settings/telegram/test", { method: "POST", body: "{}" }, csrfToken,
+        `/api/v1/settings/telegram/sources/${sourceId}/test`, { method: "POST", body: "{}" }, csrfToken,
       );
       setMessage(`Джерело доступне. Знайдено повідомлень: ${result.recent_messages_found}.`);
     });
   }
 
-  function setPolling(enabled: boolean) {
+  function setPolling(source: TelegramSource, enabled: boolean) {
     void act(async () => {
-      await api("/api/v1/settings/telegram/polling", { method: "PUT", body: JSON.stringify({ enabled, interval_minutes: pollInterval }) }, csrfToken);
+      const interval = sourceIntervals[source.id] ?? source.poll_interval_minutes;
+      await api(`/api/v1/settings/telegram/sources/${source.id}/polling`, { method: "PUT", body: JSON.stringify({ enabled, interval_minutes: interval }) }, csrfToken);
       await refreshStatus();
-      setMessage(enabled ? `Опитування ввімкнено: кожні ${pollInterval} хв.` : "Опитування призупинено.");
+      setMessage(enabled ? `Опитування «${source.title}» увімкнено: кожні ${interval} хв.` : `Опитування «${source.title}» призупинено.`);
     });
   }
 
-  function savePollInterval() {
+  function savePollInterval(source: TelegramSource) {
     void act(async () => {
-      await api("/api/v1/settings/telegram/polling", {
+      const interval = sourceIntervals[source.id] ?? source.poll_interval_minutes;
+      await api(`/api/v1/settings/telegram/sources/${source.id}/polling`, {
         method: "PUT",
-        body: JSON.stringify({ enabled: status?.polling_enabled ?? false, interval_minutes: pollInterval }),
+        body: JSON.stringify({ enabled: source.polling_enabled, interval_minutes: interval }),
       }, csrfToken);
       await refreshStatus();
-      setMessage(`Інтервал опитування збережено: кожні ${pollInterval} хв.`);
+      setMessage(`Інтервал для «${source.title}» збережено: кожні ${interval} хв.`);
     });
   }
 
@@ -531,11 +523,20 @@ function App() {
     });
   }
 
-  function pollNow() {
+  function pollNow(source: TelegramSource) {
     void act(async () => {
-      await api("/api/v1/poll", { method: "POST", body: "{}" }, csrfToken);
-      setPollStatus({ poll_status: "queued" });
-      setMessage("Перевірку джерела додано в чергу.");
+      await api(`/api/v1/poll/${source.id}`, { method: "POST", body: "{}" }, csrfToken);
+      await refreshStatus();
+      setMessage(`Перевірку «${source.title}» додано в чергу.`);
+    });
+  }
+
+  function removeSource(source: TelegramSource) {
+    if (!window.confirm(`Припинити моніторинг чату «${source.title}»? Уже імпортовані чеки залишаться.`)) return;
+    void act(async () => {
+      await api(`/api/v1/settings/telegram/sources/${source.id}`, { method: "DELETE" }, csrfToken);
+      await refreshStatus();
+      setMessage(`Моніторинг «${source.title}» припинено.`);
     });
   }
 
@@ -796,22 +797,25 @@ function App() {
         </article>
 
         <article className="panel source-panel">
-          <div className="panel-heading"><div><p className="eyebrow">Джерело повідомлень</p><h3>Чат або канал</h3></div><span className={`state-tag ${status?.selected_source ? "good" : ""}`}>{status?.selected_source ? "Вибрано" : "Не вибрано"}</span></div>
-          <p className="helper">Зчитуватимуться лише повідомлення зі збереженого чату. Список показує назви й типи чатів, але не завантажує історію.</p>
+          <div className="panel-heading"><div><p className="eyebrow">Джерела повідомлень</p><h3>Чати й канали</h3></div><span className={`state-tag ${status?.sources.length ? "good" : ""}`}>{status?.sources.length ?? 0} джерел</span></div>
+          <p className="helper">Додайте один або кілька доступних чатів чи каналів. Для кожного джерела налаштовується окремий інтервал; обліковий запис Telegram спільний.</p>
           {!connected ? <div className="empty-callout">Підключіть Telegram, щоб переглянути доступні чати.</div> : <>
             <button className="button button-secondary" onClick={() => void act(loadDialogs)} disabled={busy}>{dialogs.length ? "Оновити список чатів" : "Завантажити список чатів"}</button>
             {dialogs.length > 0 && <>
-              <label className="dialog-select">Оберіть джерело<select value={selectedDialog} onChange={(e) => setSelectedDialog(e.target.value)}><option value="">Оберіть чат або канал</option>{dialogs.map((dialog) => <option key={dialog.id} value={dialog.id}>{dialog.title} · {labelFor(dialog.type)}</option>)}</select></label>
-              <button className="button button-primary" onClick={saveSource} disabled={busy || !selectedDialog}>Зберегти джерело</button>
+              <div className="action-row"><label className="dialog-select">Оберіть чат або канал<select value={selectedDialog} onChange={(e) => setSelectedDialog(e.target.value)}><option value="">Оберіть чат або канал</option>{dialogs.filter((dialog) => !status?.sources.some((source) => source.chat_id === dialog.id)).map((dialog) => <option key={dialog.id} value={dialog.id}>{dialog.title} · {labelFor(dialog.type)}</option>)}</select></label><button className="button button-primary" onClick={saveSource} disabled={busy || !selectedDialog}>Додати джерело</button></div>
             </>}
-            {status?.selected_source && <div className="saved-source"><span className="saved-label">Поточне джерело</span><strong>{status.selected_source.title}</strong><span>{labelFor(status.selected_source.type)} · ID {status.selected_source.id}</span></div>}
-            {status?.selected_source && <>
-              <label className="dialog-select">Інтервал автоматичного опитування, хвилини<input type="number" min={5} max={1440} step={1} value={pollInterval} onChange={(e) => setPollInterval(Number(e.target.value))} /></label>
-              <div className="action-row"><button className="button button-secondary" onClick={testSource} disabled={busy}>Перевірити джерело</button><button className="button button-secondary" onClick={savePollInterval} disabled={busy}>Зберегти інтервал</button></div>
-              <div className="action-row"><button className="button button-primary" onClick={pollNow} disabled={busy || pollStatus?.poll_status === "running" || pollStatus?.poll_status === "queued"}>Перевірити зараз</button><button className="button button-secondary" onClick={() => setPolling(!status.polling_enabled)} disabled={busy}>{status.polling_enabled ? "Призупинити опитування" : "Увімкнути опитування"}</button></div>
-              <div className="poll-summary"><span>Стан опитування</span><strong>{labelFor(pollStatus?.poll_status)}</strong>{pollStatus?.last_successful_poll_at && <span>Остання успішна перевірка: {localDate(pollStatus.last_successful_poll_at)}</span>}{pollStatus?.next_poll_at && status.polling_enabled && <span>Наступна перевірка: {localDate(pollStatus.next_poll_at)}</span>}{pollStatus?.last_poll_error_code && <span className="poll-error">Остання помилка: {errorMessages[pollStatus.last_poll_error_code] ?? "Помилка обробки"}</span>}</div>
-            </>}
-            <p className="helper small-helper">{status?.polling_enabled ? `Автоматичне опитування ввімкнено кожні ${status.poll_interval_minutes} minutes.` : "Автоматичне опитування призупинено. Джерело можна перевірити вручну."}</p>
+            {status?.sources.length === 0 && <div className="empty-callout">Ще немає джерел для моніторингу.</div>}
+            <div className="source-list">{status?.sources.map((source) => {
+              const live = pollStatus?.sources.find((item) => item.id === source.id) ?? source;
+              const interval = sourceIntervals[source.id] ?? source.poll_interval_minutes;
+              const isBusy = live.poll_status === "running" || live.poll_status === "queued";
+              return <div className="saved-source" key={source.id}>
+                <span className="saved-label">{labelFor(source.chat_type)} · ID {source.chat_id}</span><strong>{source.title}</strong>
+                <div className="action-row"><label className="dialog-select">Інтервал, хв<input type="number" min={5} max={1440} value={interval} onChange={(event) => setSourceIntervals((items) => ({ ...items, [source.id]: Number(event.target.value) }))} /></label><button className="button button-secondary" onClick={() => savePollInterval(source)} disabled={busy}>Зберегти інтервал</button></div>
+                <div className="action-row"><button className="button button-secondary" onClick={() => testSource(source.id)} disabled={busy}>Перевірити доступ</button><button className="button button-primary" onClick={() => pollNow(source)} disabled={busy || isBusy}>Перевірити зараз</button><button className="button button-secondary" onClick={() => setPolling(source, !source.polling_enabled)} disabled={busy}>{source.polling_enabled ? "Призупинити" : "Увімкнути опитування"}</button><button className="button button-secondary" onClick={() => removeSource(source)} disabled={busy || isBusy}>Видалити джерело</button></div>
+                <div className="poll-summary"><span>Стан: <strong>{labelFor(live.poll_status)}</strong></span>{live.last_successful_poll_at && <span>Остання перевірка: {localDate(live.last_successful_poll_at)}</span>}{live.next_poll_at && source.polling_enabled && <span>Наступна: {localDate(live.next_poll_at)}</span>}{live.last_poll_error_code && <span className="poll-error">{errorMessages[live.last_poll_error_code] ?? "Помилка обробки"}</span>}</div>
+              </div>;
+            })}</div>
           </>}
         </article>
       </section>

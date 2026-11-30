@@ -16,66 +16,39 @@ POLL_LEASE_MINUTES = 10
 
 
 class PollLeaseLost(RuntimeError):
-    """The caller no longer owns the singleton Telegram poll lease."""
+    """The caller no longer owns the source polling lease."""
 
 
-def request_manual_poll() -> str:
+def request_manual_poll(source_id: int) -> str:
     with engine.begin() as connection:
-        row = connection.execute(
-            text(
-                """SELECT connection_state, selected_chat_id, poll_status,
-                          poll_requested_at, poll_lock_expires_at
-                   FROM telegram_connection WHERE id = 1 FOR UPDATE"""
-            )
-        ).mappings().first()
-        if not row or row["connection_state"] != "connected":
+        account = connection.execute(text("SELECT connection_state FROM telegram_connection WHERE id = 1")).mappings().first()
+        if not account or account["connection_state"] != "connected":
             return "telegram_disconnected"
-        if not row["selected_chat_id"]:
-            return "source_not_selected"
+        row = connection.execute(text("""SELECT poll_status, poll_requested_at, poll_lock_expires_at
+            FROM telegram_sources WHERE id = :id AND connection_id = 1 FOR UPDATE"""), {"id": source_id}).mappings().first()
+        if not row:
+            return "source_not_found"
         if row["poll_status"] == "running" and row["poll_lock_expires_at"] and row["poll_lock_expires_at"] > datetime.now(row["poll_lock_expires_at"].tzinfo):
             return "poll_in_progress"
         if row["poll_requested_at"]:
             return "poll_in_progress"
-        connection.execute(
-            text(
-                """UPDATE telegram_connection
-                   SET poll_requested_at = now(), poll_status = 'queued',
-                       last_poll_error_code = NULL, updated_at = now()
-                   WHERE id = 1"""
-            )
-        )
+        connection.execute(text("""UPDATE telegram_sources SET poll_requested_at = now(),
+            poll_status = 'queued', last_poll_error_code = NULL, updated_at = now() WHERE id = :id"""), {"id": source_id})
         return "queued"
 
 
 def get_poll_status() -> dict[str, Any]:
     with engine.connect() as connection:
-        row = connection.execute(
-            text(
-                """SELECT connection_state, selected_chat_id, selected_chat_title,
-                          polling_enabled, poll_interval_minutes, last_message_id,
-                          poll_status, last_poll_started_at, last_successful_poll_at,
-                          next_poll_at, last_poll_error_code
-                   FROM telegram_connection WHERE id = 1"""
-            )
-        ).mappings().first()
-    if not row:
-        return {"poll_status": "idle", "polling_enabled": False, "selected_source": None}
-    selected = None
-    if row["selected_chat_id"]:
-        selected = {"id": row["selected_chat_id"], "title": row["selected_chat_title"]}
-    return {
-        "connection_state": row["connection_state"],
-        "selected_source": selected,
-        "polling_enabled": row["polling_enabled"],
-        "poll_interval_minutes": row["poll_interval_minutes"],
-        "last_message_id": row["last_message_id"],
-        "poll_status": row["poll_status"],
-        "last_poll_started_at": _iso(row["last_poll_started_at"]),
-        "last_successful_poll_at": _iso(row["last_successful_poll_at"]),
-        "next_poll_at": _iso(row["next_poll_at"]),
-        "last_poll_error_code": row["last_poll_error_code"],
-    }
-
+        account = connection.execute(text("SELECT connection_state FROM telegram_connection WHERE id = 1")).mappings().first()
+        rows = connection.execute(text("""SELECT id, chat_id, title, chat_type, polling_enabled,
+            poll_interval_minutes, last_message_id, poll_status, last_poll_started_at,
+            last_successful_poll_at, next_poll_at, last_poll_error_code
+            FROM telegram_sources WHERE connection_id = 1 ORDER BY created_at, id""")).mappings().all()
+    return {"connection_state": account["connection_state"] if account else "disconnected",
+            "sources": [{**dict(row), "id": int(row["id"]),
+                         "last_poll_started_at": _iso(row["last_poll_started_at"]),
+                         "last_successful_poll_at": _iso(row["last_successful_poll_at"]),
+                         "next_poll_at": _iso(row["next_poll_at"])} for row in rows]}
 
 def list_recent_albums(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
     with engine.connect() as connection:
@@ -143,41 +116,35 @@ def list_recent_albums(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]
 
 def claim_due_poll(token: UUID) -> dict[str, Any] | None:
     with engine.begin() as connection:
-        row = connection.execute(
-            text(
-                """UPDATE telegram_connection
-                   SET poll_requested_at = NULL, poll_status = 'running',
-                       poll_lock_token = :token,
-                       poll_lock_expires_at = now() + (:lease_minutes * interval '1 minute'),
-                       last_poll_started_at = now(), last_poll_error_code = NULL,
-                       updated_at = now()
-                   WHERE id = 1
-                     AND connection_state = 'connected'
-                     AND selected_chat_id IS NOT NULL
-                     AND (poll_requested_at IS NOT NULL OR
-                          (polling_enabled AND (next_poll_at IS NULL OR next_poll_at <= now())) OR
-                          (poll_status = 'running' AND
-                           (poll_lock_expires_at IS NULL OR poll_lock_expires_at <= now())))
-                     AND (poll_status <> 'running' OR poll_lock_expires_at IS NULL
-                          OR poll_lock_expires_at <= now())
-                   RETURNING id, api_id_encrypted, api_hash_encrypted, session_encrypted,
-                             selected_chat_id, selected_peer_kind, selected_peer_id,
-                             selected_access_hash, last_message_id, poll_interval_minutes,
-                             polling_enabled, poll_lock_token"""
-            ),
-            {"token": str(token), "lease_minutes": POLL_LEASE_MINUTES},
-        ).mappings().first()
+        row = connection.execute(text("""WITH candidate AS (
+              SELECT s.id FROM telegram_sources s JOIN telegram_connection c ON c.id = s.connection_id
+              WHERE c.connection_state = 'connected'
+                AND (s.poll_requested_at IS NOT NULL OR
+                     (s.polling_enabled AND (s.next_poll_at IS NULL OR s.next_poll_at <= now())) OR
+                     (s.poll_status = 'running' AND (s.poll_lock_expires_at IS NULL OR s.poll_lock_expires_at <= now())))
+                AND (s.poll_status <> 'running' OR s.poll_lock_expires_at IS NULL OR s.poll_lock_expires_at <= now())
+              ORDER BY (s.poll_requested_at IS NOT NULL) DESC, s.next_poll_at NULLS FIRST, s.id
+              LIMIT 1 FOR UPDATE OF s SKIP LOCKED
+            )
+            UPDATE telegram_sources s SET poll_requested_at = NULL, poll_status = 'running',
+              poll_lock_token = :token, poll_lock_expires_at = now() + (:lease_minutes * interval '1 minute'),
+              last_poll_started_at = now(), last_poll_error_code = NULL, updated_at = now()
+            FROM candidate, telegram_connection c WHERE s.id = candidate.id AND c.id = s.connection_id
+            RETURNING s.id AS source_id, c.api_id_encrypted, c.api_hash_encrypted, c.session_encrypted,
+              s.chat_id AS selected_chat_id, s.peer_kind AS selected_peer_kind,
+              s.peer_id AS selected_peer_id, s.access_hash AS selected_access_hash,
+              s.last_message_id, s.poll_interval_minutes, s.polling_enabled, s.poll_lock_token"""),
+            {"token": str(token), "lease_minutes": POLL_LEASE_MINUTES}).mappings().first()
     return dict(row) if row else None
-
 
 def renew_poll_lease(token: UUID) -> None:
     with engine.begin() as connection:
         result = connection.execute(
             text(
-                """UPDATE telegram_connection
+                """UPDATE telegram_sources
                    SET poll_lock_expires_at = now() + (:lease_minutes * interval '1 minute'),
                        updated_at = now()
-                   WHERE id = 1 AND poll_status = 'running' AND poll_lock_token = :token"""
+                   WHERE poll_status = 'running' AND poll_lock_token = :token"""
             ),
             {"token": str(token), "lease_minutes": POLL_LEASE_MINUTES},
         )
@@ -481,11 +448,11 @@ def advance_poll_cursor(token: UUID, cursor: int) -> None:
     with engine.begin() as connection:
         result = connection.execute(
             text(
-                """UPDATE telegram_connection
+                """UPDATE telegram_sources
                    SET last_message_id = GREATEST(last_message_id, :cursor),
                        poll_lock_expires_at = now() + (:lease_minutes * interval '1 minute'),
                        updated_at = now()
-                   WHERE id = 1 AND poll_status = 'running' AND poll_lock_token = :token"""
+                   WHERE poll_status = 'running' AND poll_lock_token = :token"""
             ),
             {"token": str(token), "cursor": cursor, "lease_minutes": POLL_LEASE_MINUTES},
         )
@@ -497,12 +464,12 @@ def complete_poll(token: UUID) -> None:
     with engine.begin() as connection:
         result = connection.execute(
             text(
-                """UPDATE telegram_connection
+                """UPDATE telegram_sources
                    SET poll_status = 'idle', poll_lock_token = NULL, poll_lock_expires_at = NULL,
                        last_successful_poll_at = now(), next_poll_at = now() +
                          (poll_interval_minutes * interval '1 minute'),
                        last_poll_error_code = NULL, updated_at = now()
-                   WHERE id = 1 AND poll_status = 'running' AND poll_lock_token = :token"""
+                   WHERE poll_status = 'running' AND poll_lock_token = :token"""
             ),
             {"token": str(token)},
         )
@@ -514,12 +481,12 @@ def fail_poll(token: UUID, error_code: str) -> None:
     with engine.begin() as connection:
         connection.execute(
             text(
-                """UPDATE telegram_connection
+                """UPDATE telegram_sources
                    SET poll_status = 'error', poll_lock_token = NULL, poll_lock_expires_at = NULL,
                        last_poll_error_code = :error_code,
                        next_poll_at = CASE WHEN polling_enabled THEN now() + interval '5 minutes' ELSE NULL END,
                        updated_at = now()
-                   WHERE id = 1 AND poll_lock_token = :token"""
+                   WHERE poll_lock_token = :token"""
             ),
             {"token": str(token), "error_code": error_code},
         )
@@ -528,10 +495,10 @@ def fail_poll(token: UUID, error_code: str) -> None:
 def _renew_in_transaction(connection, token: UUID) -> None:
     result = connection.execute(
         text(
-            """UPDATE telegram_connection
+            """UPDATE telegram_sources
                SET poll_lock_expires_at = now() + (:lease_minutes * interval '1 minute'),
                    updated_at = now()
-               WHERE id = 1 AND poll_status = 'running' AND poll_lock_token = :token"""
+               WHERE poll_status = 'running' AND poll_lock_token = :token"""
         ),
         {"token": str(token), "lease_minutes": POLL_LEASE_MINUTES},
     )

@@ -184,6 +184,76 @@ def save_selected_source(
         )
 
 
+def add_source(
+    chat_id: str, title: str, chat_type: str, peer_kind: str,
+    peer_id: int, access_hash: int | None,
+) -> dict | None:
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(
+                """INSERT INTO telegram_sources
+                   (connection_id, chat_id, title, chat_type, peer_kind, peer_id, access_hash,
+                    next_poll_at)
+                   SELECT 1, :chat_id, :title, :chat_type, :peer_kind, :peer_id, :access_hash, now()
+                   WHERE EXISTS (SELECT 1 FROM telegram_connection
+                                 WHERE id = 1 AND connection_state = 'connected')
+                   ON CONFLICT (connection_id, chat_id) DO NOTHING
+                   RETURNING id"""
+            ),
+            {"chat_id": chat_id, "title": title, "chat_type": chat_type,
+             "peer_kind": peer_kind, "peer_id": peer_id, "access_hash": access_hash},
+        ).mappings().first()
+        if row:
+            return dict(connection.execute(
+                text("SELECT * FROM telegram_sources WHERE id = :id"), {"id": row["id"]}
+            ).mappings().one())
+        return None
+
+
+def list_sources() -> list[dict]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text("""SELECT id, chat_id, title, chat_type, peer_kind, peer_id, access_hash,
+                             polling_enabled, poll_interval_minutes, last_message_id, poll_status,
+                             last_poll_started_at, last_successful_poll_at, next_poll_at,
+                             last_poll_error_code, created_at
+                      FROM telegram_sources WHERE connection_id = 1 ORDER BY created_at, id""")
+        ).mappings().all()
+    return [dict(row) for row in rows]
+
+
+def update_source_polling(source_id: int, enabled: bool, interval_minutes: int) -> bool:
+    with engine.begin() as connection:
+        result = connection.execute(
+            text("""UPDATE telegram_sources SET polling_enabled = :enabled,
+                       poll_interval_minutes = :interval,
+                       next_poll_at = CASE WHEN NOT :enabled THEN NULL
+                         WHEN NOT polling_enabled THEN now()
+                         ELSE now() + (:interval * interval '1 minute') END,
+                       poll_status = CASE WHEN poll_status = 'error' THEN 'idle' ELSE poll_status END,
+                       updated_at = now()
+                   WHERE id = :id AND connection_id = 1
+                     AND EXISTS (SELECT 1 FROM telegram_connection
+                                 WHERE id = 1 AND connection_state = 'connected')"""),
+            {"id": source_id, "enabled": enabled, "interval": interval_minutes},
+        )
+    return result.rowcount == 1
+
+
+def remove_source(source_id: int) -> str:
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("SELECT poll_status FROM telegram_sources WHERE id = :id AND connection_id = 1 FOR UPDATE"),
+            {"id": source_id},
+        ).mappings().first()
+        if not row:
+            return "source_not_found"
+        if row["poll_status"] in ("queued", "running"):
+            return "poll_in_progress"
+        connection.execute(text("DELETE FROM telegram_sources WHERE id = :id"), {"id": source_id})
+        return "removed"
+
+
 def set_polling_config(enabled: bool, interval_minutes: int) -> None:
     with engine.begin() as connection:
         connection.execute(
