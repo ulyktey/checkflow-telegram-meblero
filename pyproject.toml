@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telegram-receipt-inbox"
+version = "0.1.0"
+description = "Standalone Telegram receipt inbox application"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115,<1.0",
+  "uvicorn[standard]>=0.32,<1.0",
+  "PyJWT[crypto]>=2.10,<3.0",
+  "SQLAlchemy>=2.0,<3.0",
+  "psycopg[binary]>=3.2,<4.0",
+  "pydantic-settings>=2.6,<3.0",
+  "cryptography>=44,<47",
+  "Telethon>=1.45,<2.0",
+  "openai>=2.0,<3.0",
+  "openpyxl>=3.1,<4.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["application"]
+include = ["app*", "worker*", "shared*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

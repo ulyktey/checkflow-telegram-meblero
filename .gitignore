@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+*.session
+*.session-journal
+application/ui/node_modules/
+application/ui/dist/
+var/media/
+media/

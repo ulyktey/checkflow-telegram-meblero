@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+!.env.example
+**/__pycache__/
+**/*.py[cod]
+application/ui/node_modules/
+application/ui/dist/
+var/
+media/
+*.session
+*.session-journal

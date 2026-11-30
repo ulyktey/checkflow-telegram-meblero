@@ -1,0 +1,950 @@
+import React from "react";
+import { createRoot } from "react-dom/client";
+import "./style.css";
+
+type Dialog = { id: string; title: string; type: string };
+type TelegramStatus = {
+  connection_state: string;
+  phone_hint: string | null;
+  selected_source: Dialog | null;
+  polling_enabled: boolean;
+  poll_interval_minutes: number;
+  updated_at: string | null;
+};
+type ProviderSettings = { provider: "openai"; model: string; configured: boolean; credential_source: "workspace" | "environment" | "missing" };
+type OpenAIUsage = { totals: Array<{ model: string; calls: number; input_tokens: number; cached_input_tokens: number; output_tokens: number; cost_usd: number | null }>; daily: Array<{ day: string; model: string; input_tokens: number; output_tokens: number; cost_usd: number | null }> };
+type IngestionStatus = {
+  poll_status: string;
+  last_poll_started_at?: string | null;
+  last_successful_poll_at?: string | null;
+  next_poll_at?: string | null;
+  last_poll_error_code?: string | null;
+};
+type AlbumMedia = { id: number; mime_type: string | null; size_bytes: number | null; download_state: string };
+type AlbumMessage = { row_id: number; message_id: number; sent_at: string; text: string | null; media: AlbumMedia[] };
+type ReceiptAlbum = {
+  id: number;
+  grouped_id: string | null;
+  label_candidate: string | null;
+  label_source: string;
+  association_status: string;
+  label_evidence: Array<{ text?: string; message_id?: number; kind: string }>;
+  messages: AlbumMessage[];
+};
+type Project = { id: number; name: string; created_from: string; created_at: string; receipt_count: number; is_archived: boolean };
+type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; source_type: "image" | "text"; source_text: string | null; message_id: number; sent_at: string; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string };
+type AppView = "settings" | "inbox" | "projects" | "review" | "export";
+type ProjectSummary = {
+  project_id: number; project_name: string; created_at: string | null;
+  counts: { confirmed_paid: number; payment_unverified: number; needs_review: number; possible_duplicate: number; duplicate: number; rejected: number };
+  totals_by_currency: Array<{ currency: string; confirmed_paid: string; payment_unverified: string }>;
+};
+type UnassignedMedia = {
+  media_id: number; mime_type: string | null; size_bytes: number | null; download_state: string;
+  message_id: number; sent_at: string; text: string | null; label_candidate: string | null;
+  association_status: string | null;
+};
+type UnassignedTextMessage = {
+  message_row_id: number; message_id: number; sent_at: string; text: string;
+  analysis_state: string | null; classification: "expense" | "not_expense" | "unclear" | null;
+  confidence: string | null; suggested_amount: string | null; suggested_project: string | null;
+  analysis_evidence: string | null; analysis_error_code: string | null;
+};
+type IgnoredTextMessage = { message_row_id: number; message_id: number; sent_at: string; text: string; classification: string | null; confidence: string | null; evidence_text: string | null };
+type ExtractionRecord = {
+  media_id: number; message_id: number; sent_at: string; mime_type: string | null;
+  download_state: string; extraction_status: string; attempt_count: number; last_error_code: string | null;
+  document_type: string | null; receipt_date: string | null; amount_candidate: string | null;
+  amount_role: string | null; amount_confidence: string | null; payable_total: string | null;
+  currency: string | null; printed_project_label: string | null; payment_mark: string | null;
+  evidence_text: string | null; uncertainty_reason: string | null; model: string | null;
+  prompt_version: string | null; review_status: string | null;
+};
+type ReviewQueueItem = {
+  media_id: number; mime_type: string | null; download_state: string; message_id: number;
+  sent_at: string; source_text: string | null; chat_label: string | null; status: string;
+  payable_total: string | null; currency: string | null; amount_missing: boolean; extraction_status: string;
+};
+type ReviewEvent = { id: number; reviewer_email: string; action: string; before: Record<string, unknown>; after: Record<string, unknown>; created_at: string };
+type ReviewDetail = {
+  media_id: number; image_url: string; mime_type: string | null; download_state: string;
+  message_id: number; sent_at: string; source_text: string | null; chat_id: string;
+  chat_title: string | null; grouped_id: string | null; chat_label: string | null;
+  label_source: string; association_status: string; label_evidence: Array<{text?: string; message_id?: number}>;
+  extraction_status: string; last_error_code: string | null;
+  extraction: {document_type: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; amount_candidate: string | null; amount_role: string | null; amount_confidence: string | null; printed_project_label: string | null; payment_mark: string | null; evidence_text: string | null; uncertainty_reason: string | null; model: string | null; prompt_version: string | null};
+  review: {status: string; document_type: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; payment_mark: string | null; project_id: number | null; project_name: string | null; duplicate_of_media_id: number | null; confirmation_source: string | null};
+  exact_duplicate_of_media_id: number | null;
+  possible_duplicate_matches: Array<{match_id: number; media_id: number; message_id: number; sent_at: string; similarity_score: number; reasons: string[]; payable_total: string | null; currency: string | null}>;
+  history: ReviewEvent[];
+};
+type ReviewDraft = { payable_total: string; currency: string; receipt_date: string; document_type: string; payment_mark: string; project_id: string };
+
+const labels: Record<string, string> = {
+  idle: "Очікує", queued: "У черзі", running: "Виконується", error: "Помилка",
+  connected: "Підключено", disconnected: "Не підключено", reauth_required: "Потрібно підключити повторно",
+  configured: "Налаштовано", missing: "Не налаштовано", needs_review: "Потребує перевірки",
+  resolved: "Визначено", none: "Немає", pending: "Очікує обробки", confirmed: "Підтверджено",
+  rejected: "Відхилено", possible_duplicate: "Можливий дублікат", duplicate: "Дублікат",
+  confirmed_paid: "Підтверджено й оплачено", payment_unverified: "Оплату не перевірено",
+  extracted: "Оброблено", processing: "Обробляється", retry_wait: "Очікує повторної спроби",
+  downloaded: "Завантажено", failed: "Не вдалося завантажити", paid: "Оплачено", unpaid: "Не оплачено",
+  partial: "Частково оплачено", unknown: "Невідомо", receipt: "Чек", invoice: "Рахунок",
+  order_confirmation: "Підтвердження замовлення", other: "Інше", album_caption: "Підпис до альбому",
+  adjacent_text: "Сусіднє повідомлення", telegram_label: "Знайдено в Telegram",
+  reviewer: "Додано вручну", channel: "Канал", group: "Група", user: "Особистий чат",
+  payable_total: "Сума до сплати", subtotal: "Проміжна сума", tax: "Податок",
+  high: "висока", medium: "середня", low: "низька",
+  settings: "Налаштування", inbox: "Вхідні", projects: "Проєкти", review: "Перевірка",
+  enabled: "Увімкнено", true: "Так", false: "Ні", amount_missing: "Не вказано суму",
+  no_label: "Без підпису", needs_setup: "Потрібне налаштування", no_source: "Джерело не обрано",
+  none_found: "Не знайдено", local: "Локальний режим", environment: "Змінні середовища",
+  workspace: "Робочий простір", message: "повідомлення", messages: "повідомлень",
+  fields_updated: "Дані виправлено", review_confirmed: "Чек підтверджено", receipt_rejected: "Чек відхилено",
+  retry: "Повторна спроба", no_media: "Немає файлу", not_found: "Не знайдено",
+  correction_saved: "Виправлення збережено", duplicate_resolved: "Дублікат оброблено",
+  auto_confirmed: "Автоматично підтверджено",
+  automatic_extraction: "Автоматичне розпізнавання",
+  change: "Здача", tendered: "Видано готівкою", moderate: "помірна",
+};
+
+const errorMessages: Record<string, string> = {
+  unauthenticated: "Потрібна автентифікація.", invalid_access_identity: "Цьому користувачу не дозволено доступ.",
+  csrf_or_forbidden: "Запит відхилено: перевірте джерело запиту та спробуйте ще раз.",
+  audit_unavailable: "Не вдалося записати подію аудиту.", storage_unavailable: "Не вдалося звернутися до бази даних.",
+  not_found: "Запитаний запис не знайдено.", method_not_allowed: "Ця дія недоступна.",
+  validation_error: "Перевірте введені дані.", request_failed: "Не вдалося виконати запит.",
+  invalid_export_status: "Оберіть доступний статус чека.", invalid_date_range: "Початкова дата має бути не пізніше кінцевої.",
+  invalid_model: "Вкажіть назву моделі OpenAI.", invalid_review_status: "Оберіть доступний статус перевірки.",
+  payable_total_required: "Вкажіть суму до сплати.", valid_currency_required: "Вкажіть валюту чека.",
+  project_required: "Оберіть проєкт для чека.", project_archived: "Архівний проєкт не можна вибрати для нових чеків.",
+  telegram_disconnected: "Спочатку підключіть обліковий запис Telegram.", source_not_selected: "Спочатку оберіть чат або канал.",
+  poll_in_progress: "Перевірка джерела вже виконується або очікує в черзі.",
+  source_change_confirmation_required: "Підтвердіть зміну джерела.", dialog_not_accessible: "Обліковий запис Telegram не має доступу до цього чату.",
+  invalid_phone: "Telegram не прийняв цей номер телефону.", telegram_rate_limited: "Telegram просить зачекати перед наступною спробою.",
+  telegram_unavailable: "Не вдалося зв’язатися з Telegram. Спробуйте пізніше.", challenge_not_found: "Запит на вхід не знайдено. Почніть знову.",
+  challenge_expired: "Час запиту на вхід минув. Почніть знову.", too_many_attempts: "Забагато спроб. Почніть вхід у Telegram знову.",
+  code_required: "Введіть код входу з Telegram.", invalid_code: "Неправильний код входу Telegram.",
+  code_expired: "Термін дії коду минув. Почніть знову.", invalid_2fa_password: "Неправильний пароль двоетапної перевірки Telegram.",
+  login_incomplete: "Не вдалося завершити вхід у Telegram.", telegram_reauth_required: "Підключіть обліковий запис Telegram повторно.",
+  dialog_permission_denied: "Підключений обліковий запис не має доступу до цього чату.",
+  extraction_unavailable: "Не вдалося отримати дані розпізнавання.", review_not_found: "Запис для перевірки не знайдено.",
+  project_not_found: "Проєкт не знайдено.", duplicate_target_required: "Оберіть чек, з яким пов’язаний дублікат.",
+};
+
+function labelFor(value: string | null | undefined): string {
+  if (!value) return "—";
+  return labels[value] ?? errorMessages[value] ?? "Інше";
+}
+
+function reviewStateLabel(status: string, extractionStatus: string, total: string | null, currency: string | null, confirmationSource?: string | null): string {
+  if (status === "confirmed" && confirmationSource === "automatic_extraction") return "Автоматично підтверджено";
+  if (["queued", "processing", "retry_wait"].includes(extractionStatus)) return "Обробляється";
+  if (status === "extracted") return "Розпізнано";
+  if (status === "pending" && extractionStatus === "extracted") {
+    if (total && !currency) return "Суму розпізнано · не визначено валюту";
+    if (total) return "Розпізнано";
+    return "Потрібно перевірити суму";
+  }
+  return labelFor(status);
+}
+
+function quantity(value: number, one: string, few: string, many: string): string {
+  const form = new Intl.PluralRules("uk-UA").select(value);
+  return `${value} ${form === "one" ? one : form === "few" ? few : many}`;
+}
+
+function formatUAH(value: string | number): string {
+  const amount = typeof value === "number" ? value : Number(value);
+  return `${new Intl.NumberFormat("uk-UA", { maximumFractionDigits: 2 }).format(Number.isFinite(amount) ? amount : 0)} грн`;
+}
+
+function localDate(value: string): string {
+  return new Date(value).toLocaleString("uk-UA");
+}
+
+const historyFieldNames: Record<string, string> = {
+  document_type: "Тип документа", receipt_date: "Дата чека", payable_total: "Сума до сплати",
+  currency: "Валюта", payment_mark: "Статус оплати", project_id: "ID проєкту",
+  project_name: "Назва проєкту", status: "Статус", duplicate_of_media_id: "ID чека-дубліката",
+  is_duplicate: "Це дублікат", confirmation_source: "Джерело підтвердження",
+};
+
+function localizedHistory(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).map(([key, value]) => [
+    historyFieldNames[key] ?? key,
+    typeof value === "string" && labels[value] ? labels[value] : value,
+  ]));
+}
+
+async function api<T>(path: string, options: RequestInit = {}, csrfToken?: string): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (options.body) headers.set("Content-Type", "application/json");
+  if (csrfToken) headers.set("X-CSRF-Token", csrfToken);
+  const response = await fetch(path, { ...options, headers, credentials: "same-origin", cache: "no-store" });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = payload.detail ?? payload;
+    const code = typeof error.code === "string" ? error.code : "";
+    const apiError = new Error(errorMessages[code] ?? "Не вдалося виконати запит. Перевірте з’єднання та спробуйте ще раз.") as Error & { code?: string };
+    apiError.code = code;
+    throw apiError;
+  }
+  return payload as T;
+}
+
+function App() {
+  const [view, setView] = React.useState<AppView>(() => {
+    const route = window.location.hash.slice(1);
+    return ["settings", "projects", "review", "export"].includes(route) ? route as AppView : "settings";
+  });
+  const [initialLoading, setInitialLoading] = React.useState(true);
+  const [csrfToken, setCsrfToken] = React.useState("");
+  const [status, setStatus] = React.useState<TelegramStatus | null>(null);
+  const [providerSettings, setProviderSettings] = React.useState<ProviderSettings | null>(null);
+  const [openAIUsage, setOpenAIUsage] = React.useState<OpenAIUsage | null>(null);
+  const [providerModel, setProviderModel] = React.useState("gpt-6-luna");
+  const [providerApiKey, setProviderApiKey] = React.useState("");
+  const [useEnvironmentProvider, setUseEnvironmentProvider] = React.useState(false);
+  const [pollStatus, setPollStatus] = React.useState<IngestionStatus | null>(null);
+  const [albums, setAlbums] = React.useState<ReceiptAlbum[]>([]);
+  const [projects, setProjects] = React.useState<Project[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = React.useState<number | null>(null);
+  const [textReceiptAssignments, setTextReceiptAssignments] = React.useState<Record<number, string>>({});
+  const [showProjectCreate, setShowProjectCreate] = React.useState(false);
+  const [projectReceipts, setProjectReceipts] = React.useState<ProjectReceipt[]>([]);
+  const [projectLoading, setProjectLoading] = React.useState(false);
+  const [projectHasMore, setProjectHasMore] = React.useState(false);
+  const [projectLoadingMore, setProjectLoadingMore] = React.useState(false);
+  const [reviewSearch, setReviewSearch] = React.useState("");
+  const [reviewStatusFilter, setReviewStatusFilter] = React.useState("actionable");
+  const [unassignedSearch, setUnassignedSearch] = React.useState("");
+  const [projectSummaries, setProjectSummaries] = React.useState<ProjectSummary[]>([]);
+  const [projectPage, setProjectPage] = React.useState(1);
+  const [projectPageSize, setProjectPageSize] = React.useState(10);
+  const [projectSortOrder, setProjectSortOrder] = React.useState<"newest" | "oldest">("newest");
+  const [exportProjectIds, setExportProjectIds] = React.useState<number[]>([]);
+  const [unassigned, setUnassigned] = React.useState<UnassignedMedia[]>([]);
+  const [unassignedHasMore, setUnassignedHasMore] = React.useState(false);
+  const [unassignedMessages, setUnassignedMessages] = React.useState<UnassignedTextMessage[]>([]);
+  const [unassignedMessagesHasMore, setUnassignedMessagesHasMore] = React.useState(false);
+  const [ignoredTextMessages, setIgnoredTextMessages] = React.useState<IgnoredTextMessage[]>([]);
+  const [reviewHasMore, setReviewHasMore] = React.useState(false);
+  const [extractions, setExtractions] = React.useState<ExtractionRecord[]>([]);
+  const [reviewQueue, setReviewQueue] = React.useState<ReviewQueueItem[]>([]);
+  const [reviewDetail, setReviewDetail] = React.useState<ReviewDetail | null>(null);
+  const [reviewDraft, setReviewDraft] = React.useState<ReviewDraft | null>(null);
+  const [duplicateTargetId, setDuplicateTargetId] = React.useState("");
+  const [newProjectName, setNewProjectName] = React.useState("");
+  const [assignments, setAssignments] = React.useState<Record<number, string>>({});
+  const [textReceiptDrafts, setTextReceiptDrafts] = React.useState<Record<number, { projectId: string; amount: string }>>({});
+  const [dialogs, setDialogs] = React.useState<Dialog[]>([]);
+  const [selectedDialog, setSelectedDialog] = React.useState("");
+  const [pollInterval, setPollInterval] = React.useState(60);
+  const [apiId, setApiId] = React.useState("");
+  const [apiHash, setApiHash] = React.useState("");
+  const [phone, setPhone] = React.useState("");
+  const [challengeId, setChallengeId] = React.useState("");
+  const [phoneHint, setPhoneHint] = React.useState("");
+  const [code, setCode] = React.useState("");
+  const [twoFactorPassword, setTwoFactorPassword] = React.useState("");
+  const [needsTwoFactor, setNeedsTwoFactor] = React.useState(false);
+  const [message, setMessage] = React.useState("");
+  const [error, setError] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+
+  const refreshStatus = React.useCallback(async () => {
+    const result = await api<TelegramStatus>("/api/v1/settings/telegram/status");
+    setStatus(result);
+    setSelectedDialog(result.selected_source?.id ?? "");
+    setPollInterval(result.poll_interval_minutes ?? 60);
+    const currentPoll = await api<IngestionStatus>("/api/v1/poll/status");
+    setPollStatus(currentPoll);
+  }, []);
+
+  const refreshProviderSettings = React.useCallback(async () => {
+    const result = await api<ProviderSettings>("/api/v1/settings/provider");
+    setProviderSettings(result);
+    setProviderModel(result.model);
+  }, []);
+
+  const refreshOpenAIUsage = React.useCallback(async () => {
+    const result = await api<OpenAIUsage>("/api/v1/settings/provider/usage");
+    setOpenAIUsage(result);
+  }, []);
+
+  const refreshAlbums = React.useCallback(async () => {
+    const result = await api<{ albums: ReceiptAlbum[] }>("/api/v1/albums?limit=30");
+    setAlbums(result.albums);
+  }, []);
+
+  const refreshProjectData = React.useCallback(async () => {
+    const [projectResult, receiptResult, messageResult, ignoredResult] = await Promise.all([
+      api<{ projects: Project[] }>("/api/v1/projects"),
+      api<{ receipts: UnassignedMedia[]; pagination?: { has_more: boolean } }>("/api/v1/unassigned?limit=100"),
+      api<{ messages: UnassignedTextMessage[]; pagination?: { has_more: boolean } }>("/api/v1/unassigned/text-messages?limit=100"),
+      api<{ messages: IgnoredTextMessage[] }>("/api/v1/text-messages/ignored?limit=100"),
+    ]);
+    setProjects(projectResult.projects);
+    setUnassigned(receiptResult.receipts);
+    setUnassignedHasMore(receiptResult.pagination?.has_more ?? false);
+    setUnassignedMessages(messageResult.messages);
+    setUnassignedMessagesHasMore(messageResult.pagination?.has_more ?? false);
+    setIgnoredTextMessages(ignoredResult.messages);
+  }, []);
+
+  const refreshProjectSummaries = React.useCallback(async () => {
+    const result = await api<{ projects: ProjectSummary[] }>("/api/v1/projects/summaries");
+    setProjectSummaries(result.projects);
+  }, []);
+
+  const refreshExtractions = React.useCallback(async () => {
+    const result = await api<{ extractions: ExtractionRecord[] }>("/api/v1/extractions?limit=100");
+    setExtractions(result.extractions);
+  }, []);
+
+  const refreshReviewQueue = React.useCallback(async () => {
+    const result = await api<{ receipts: ReviewQueueItem[]; pagination?: { has_more: boolean } }>("/api/v1/receipts/review-queue?limit=100");
+    setReviewQueue(result.receipts);
+    setReviewHasMore(result.pagination?.has_more ?? false);
+  }, []);
+
+  async function loadMoreReviewQueue() {
+    const result = await api<{ receipts: ReviewQueueItem[]; pagination: { has_more: boolean } }>(`/api/v1/receipts/review-queue?limit=100&offset=${reviewQueue.length}`);
+    setReviewQueue((current) => [...current, ...result.receipts]);
+    setReviewHasMore(result.pagination.has_more);
+  }
+
+  async function loadMoreUnassigned() {
+    const result = await api<{ receipts: UnassignedMedia[]; pagination: { has_more: boolean } }>(`/api/v1/unassigned?limit=100&offset=${unassigned.length}`);
+    setUnassigned((current) => [...current, ...result.receipts]);
+    setUnassignedHasMore(result.pagination.has_more);
+  }
+
+  async function loadMoreUnassignedMessages() {
+    const result = await api<{ messages: UnassignedTextMessage[]; pagination: { has_more: boolean } }>(`/api/v1/unassigned/text-messages?limit=100&offset=${unassignedMessages.length}`);
+    setUnassignedMessages((current) => [...current, ...result.messages]);
+    setUnassignedMessagesHasMore(result.pagination.has_more);
+  }
+
+  React.useEffect(() => {
+    let active = true;
+    api<{ csrf_token: string }>("/api/v1/csrf")
+      .then(async (result) => {
+        if (!active) return;
+        setCsrfToken(result.csrf_token);
+        await refreshStatus();
+        await refreshProviderSettings().catch((reason: Error) => setError(reason.message));
+        await refreshOpenAIUsage().catch((reason: Error) => setError(reason.message));
+        await refreshAlbums();
+        await refreshProjectData();
+        await refreshProjectSummaries();
+        await refreshExtractions();
+        await refreshReviewQueue();
+      })
+      .catch((reason: Error) => setError(reason.message))
+      .finally(() => { if (active) setInitialLoading(false); });
+    return () => { active = false; };
+  }, [refreshStatus, refreshProviderSettings, refreshOpenAIUsage, refreshAlbums, refreshProjectData, refreshProjectSummaries, refreshExtractions, refreshReviewQueue]);
+
+  React.useEffect(() => {
+    const syncRoute = () => {
+      const route = window.location.hash.slice(1);
+      setView(["settings", "projects", "review", "export"].includes(route) ? route as AppView : "settings");
+    };
+    window.addEventListener("hashchange", syncRoute);
+    return () => window.removeEventListener("hashchange", syncRoute);
+  }, []);
+
+  React.useEffect(() => {
+    void refreshProjectSummaries().catch(() => undefined);
+  }, [projects, refreshProjectSummaries]);
+
+  React.useEffect(() => {
+    if (pollStatus?.poll_status !== "queued" && pollStatus?.poll_status !== "running") return;
+    const timer = window.setInterval(() => {
+      api<IngestionStatus>("/api/v1/poll/status").then(setPollStatus).catch(() => undefined);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [pollStatus?.poll_status]);
+
+  React.useEffect(() => {
+    if (pollStatus?.last_successful_poll_at) {
+      void refreshAlbums().catch(() => undefined);
+      void refreshProjectData().catch(() => undefined);
+      void refreshProjectSummaries().catch(() => undefined);
+      void refreshExtractions().catch(() => undefined);
+      void refreshReviewQueue().catch(() => undefined);
+    }
+  }, [pollStatus?.last_successful_poll_at, refreshAlbums, refreshProjectData, refreshProjectSummaries, refreshExtractions, refreshReviewQueue]);
+
+  React.useEffect(() => {
+    if (extractions.some((item) => ["queued", "processing", "retry_wait"].includes(item.extraction_status))) {
+      const timer = window.setInterval(() => {
+        void refreshExtractions().catch(() => undefined);
+        void refreshReviewQueue().catch(() => undefined);
+      }, 4000);
+      return () => window.clearInterval(timer);
+    }
+  }, [extractions, refreshExtractions, refreshReviewQueue]);
+
+  React.useEffect(() => {
+    if (!unassignedMessages.some((item) => item.analysis_state === "processing")) return;
+    const timer = window.setInterval(() => {
+      void refreshProjectData().catch(() => undefined);
+      void refreshProjectSummaries().catch(() => undefined);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [unassignedMessages, refreshProjectData, refreshProjectSummaries]);
+
+  async function act(operation: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try { await operation(); }
+    catch (reason) {
+      const message = reason instanceof Error ? reason.message : "Сталася помилка.";
+      setError(message);
+      const errorCode = reason instanceof Error ? (reason as Error & { code?: string }).code : undefined;
+      if (["challenge_expired", "too_many_attempts"].includes(errorCode ?? "")) {
+        setChallengeId("");
+        setNeedsTwoFactor(false);
+        setCode("");
+        setTwoFactorPassword("");
+      }
+    }
+    finally { setBusy(false); }
+  }
+
+  function refreshAction(operation: () => Promise<void>) {
+    void act(async () => { await operation(); setMessage("Дані оновлено з бази даних."); });
+  }
+
+  function beginLogin(event: React.FormEvent) {
+    event.preventDefault();
+    void act(async () => {
+      const result = await api<{ challenge_id: string; phone_hint: string }>(
+        "/api/v1/settings/telegram/start",
+        { method: "POST", body: JSON.stringify({ api_id: Number(apiId), api_hash: apiHash, phone_number: phone }) },
+        csrfToken,
+      );
+      setChallengeId(result.challenge_id);
+      setPhoneHint(result.phone_hint);
+      setMessage(`Telegram надіслав код входу на номер ${result.phone_hint}.`);
+    });
+  }
+
+  function verifyLogin(event: React.FormEvent) {
+    event.preventDefault();
+    void act(async () => {
+      const result = await api<{ status: string; phone_hint: string }>(
+        "/api/v1/settings/telegram/verify",
+        { method: "POST", body: JSON.stringify({
+          challenge_id: challengeId,
+          code: needsTwoFactor ? undefined : code,
+          two_factor_password: needsTwoFactor ? twoFactorPassword : undefined,
+        }) },
+        csrfToken,
+      );
+      if (result.status === "needs_2fa") {
+        setNeedsTwoFactor(true);
+        setPhoneHint(result.phone_hint);
+        setMessage("Введіть пароль двоетапної перевірки Telegram.");
+        return;
+      }
+      setChallengeId("");
+      setApiHash("");
+      setTwoFactorPassword("");
+      setNeedsTwoFactor(false);
+      setMessage("Обліковий запис Telegram підключено.");
+      await refreshStatus();
+      await loadDialogs();
+    });
+  }
+
+  async function loadDialogs() {
+    const result = await api<{ dialogs: Dialog[] }>("/api/v1/settings/telegram/dialogs");
+    setDialogs(result.dialogs);
+      setMessage(`Доступно чатів Telegram: ${result.dialogs.length}.`);
+  }
+
+  function saveSource() {
+    if (!selectedDialog) return;
+    const changed = Boolean(status?.selected_source && status.selected_source.id !== selectedDialog);
+    void act(async () => {
+      const save = (confirmChange: boolean) => api(
+        "/api/v1/settings/telegram/source",
+        { method: "PUT", body: JSON.stringify({ chat_id: selectedDialog, confirm_change: confirmChange }) },
+        csrfToken,
+      );
+      try { await save(false); }
+      catch (reason) {
+        if (!changed || !(reason instanceof Error) || !reason.message.includes("Підтвердіть зміну джерела")) throw reason;
+        if (!window.confirm("Зміна джерела вплине на наступні імпорти. Зберегти цей чат як нове джерело?")) return;
+        await save(true);
+      }
+      setMessage("Джерело Telegram збережено. Автоматичне опитування поки призупинене.");
+      await refreshStatus();
+    });
+  }
+
+  function testSource() {
+    void act(async () => {
+      const result = await api<{ recent_messages_found: number; latest_message_at: string | null }>(
+        "/api/v1/settings/telegram/test", { method: "POST", body: "{}" }, csrfToken,
+      );
+      setMessage(`Джерело доступне. Знайдено повідомлень: ${result.recent_messages_found}.`);
+    });
+  }
+
+  function setPolling(enabled: boolean) {
+    void act(async () => {
+      await api("/api/v1/settings/telegram/polling", { method: "PUT", body: JSON.stringify({ enabled, interval_minutes: pollInterval }) }, csrfToken);
+      await refreshStatus();
+      setMessage(enabled ? `Опитування ввімкнено: кожні ${pollInterval} хв.` : "Опитування призупинено.");
+    });
+  }
+
+  function savePollInterval() {
+    void act(async () => {
+      await api("/api/v1/settings/telegram/polling", {
+        method: "PUT",
+        body: JSON.stringify({ enabled: status?.polling_enabled ?? false, interval_minutes: pollInterval }),
+      }, csrfToken);
+      await refreshStatus();
+      setMessage(`Інтервал опитування збережено: кожні ${pollInterval} хв.`);
+    });
+  }
+
+  function saveProviderSettings(event: React.FormEvent) {
+    event.preventDefault();
+    void act(async () => {
+      const result = await api<ProviderSettings>("/api/v1/settings/provider", {
+        method: "PUT",
+        body: JSON.stringify({ model: providerModel, api_key: useEnvironmentProvider ? null : (providerApiKey.trim() || null), use_environment: useEnvironmentProvider }),
+      }, csrfToken);
+      setProviderSettings(result);
+      setProviderModel(result.model);
+      setProviderApiKey("");
+      setUseEnvironmentProvider(false);
+      setMessage("Налаштування OpenAI збережено. Ключ зашифровано й надалі не показуватиметься.");
+    });
+  }
+
+  function pollNow() {
+    void act(async () => {
+      await api("/api/v1/poll", { method: "POST", body: "{}" }, csrfToken);
+      setPollStatus({ poll_status: "queued" });
+      setMessage("Перевірку джерела додано в чергу.");
+    });
+  }
+
+  function disconnect() {
+    if (!window.confirm("Від’єднати цей обліковий запис Telegram? Імпортовані чеки залишаться.")) return;
+    void act(async () => {
+      await api("/api/v1/settings/telegram/connection", { method: "DELETE" }, csrfToken);
+      setDialogs([]);
+      setChallengeId("");
+      await refreshStatus();
+      setMessage("Обліковий запис Telegram від’єднано. Імпортовані дані збережено.");
+    });
+  }
+
+  async function openReview(mediaId: number) {
+    setError("");
+    try {
+      const result = await api<ReviewDetail>(`/api/v1/receipts/${mediaId}`);
+      setReviewDetail(result);
+      setReviewDraft({
+        payable_total: result.review.payable_total ?? "",
+        currency: result.review.currency ?? "",
+        receipt_date: result.review.receipt_date ?? "",
+        document_type: result.review.document_type ?? "unknown",
+        payment_mark: result.review.payment_mark ?? "unknown",
+        project_id: result.review.project_id ? String(result.review.project_id) : "",
+      });
+      setDuplicateTargetId(result.possible_duplicate_matches.length === 1 ? String(result.possible_duplicate_matches[0].media_id) : "");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не вдалося завантажити дані чека.");
+    }
+  }
+
+  async function openProject(projectId: number) {
+    if (selectedProjectId === projectId) {
+      setSelectedProjectId(null);
+      setProjectReceipts([]);
+      return;
+    }
+    setSelectedProjectId(projectId);
+    setProjectReceipts([]);
+    setProjectLoading(true);
+    try {
+      const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${projectId}/receipts?limit=100`);
+      setProjectReceipts(result.receipts);
+      setProjectHasMore(result.pagination.has_more);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не вдалося завантажити чеки проєкту.");
+    } finally {
+      setProjectLoading(false);
+    }
+  }
+
+  async function archiveProject(projectId: number) {
+    await api(`/api/v1/projects/${projectId}/archive`, { method: "POST", body: "{}" }, csrfToken);
+    if (selectedProjectId === projectId) setSelectedProjectId(null);
+    await Promise.all([refreshProjectData(), refreshProjectSummaries()]);
+    setMessage("Проєкт переміщено в архів. Його чеки збережено.");
+  }
+
+  async function restoreProject(projectId: number) {
+    await api(`/api/v1/projects/${projectId}/restore`, { method: "POST", body: "{}" }, csrfToken);
+    await Promise.all([refreshProjectData(), refreshProjectSummaries()]);
+    setMessage("Проєкт повернуто з архіву.");
+  }
+
+  async function loadMoreProjectReceipts() {
+    if (selectedProjectId === null) return;
+    setProjectLoadingMore(true);
+    try {
+      const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${selectedProjectId}/receipts?limit=100&offset=${projectReceipts.length}`);
+      setProjectReceipts((current) => [...current, ...result.receipts]);
+      setProjectHasMore(result.pagination.has_more);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Не вдалося завантажити решту чеків проєкту.");
+    } finally {
+      setProjectLoadingMore(false);
+    }
+  }
+
+  function reviewPayload() {
+    if (!reviewDraft) return {};
+    return {
+      payable_total: reviewDraft.payable_total.trim() || null,
+      currency: reviewDraft.currency.trim().toUpperCase() || null,
+      receipt_date: reviewDraft.receipt_date || null,
+      document_type: reviewDraft.document_type || "unknown",
+      payment_mark: reviewDraft.payment_mark || "unknown",
+      project_id: reviewDraft.project_id ? Number(reviewDraft.project_id) : null,
+    };
+  }
+
+  function applyReviewResponse(result: ReviewDetail) {
+    setReviewDetail(result);
+    setReviewDraft({
+      payable_total: result.review.payable_total ?? "", currency: result.review.currency ?? "",
+      receipt_date: result.review.receipt_date ?? "", document_type: result.review.document_type ?? "unknown",
+      payment_mark: result.review.payment_mark ?? "unknown",
+      project_id: result.review.project_id ? String(result.review.project_id) : "",
+    });
+  }
+
+  function saveReview() {
+    if (!reviewDetail) return;
+    void act(async () => {
+      const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}`, { method: "PATCH", body: JSON.stringify(reviewPayload()) }, csrfToken);
+      applyReviewResponse(result);
+      await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries()]);
+      setMessage("Зміни до чека збережено. Початковий результат розпізнавання не змінено.");
+    });
+  }
+
+  function confirmReview() {
+    if (!reviewDetail) return;
+    void act(async () => {
+      const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}/confirm`, { method: "POST", body: JSON.stringify(reviewPayload()) }, csrfToken);
+      applyReviewResponse(result);
+      await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries()]);
+      setMessage("Чек підтверджено.");
+    });
+  }
+
+  function receiptDecision(action: "reject" | "possible-duplicate") {
+    if (!reviewDetail) return;
+    void act(async () => {
+      const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}/${action}`, { method: "POST", body: "{}" }, csrfToken);
+      applyReviewResponse(result);
+      await refreshReviewQueue();
+      await refreshProjectSummaries();
+      setMessage(action === "reject" ? "Чек відхилено." : "Чек позначено як можливий дублікат.");
+    });
+  }
+
+  function resolveDuplicate(isDuplicate: boolean) {
+    if (!reviewDetail) return;
+    void act(async () => {
+      const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}/duplicate-resolution`, {
+        method: "POST", body: JSON.stringify({ is_duplicate: isDuplicate, duplicate_of_media_id: duplicateTargetId ? Number(duplicateTargetId) : null }),
+      }, csrfToken);
+      applyReviewResponse(result);
+      await refreshReviewQueue();
+      await refreshProjectSummaries();
+      setMessage(isDuplicate ? "Зв’язок між дублікатами збережено." : "Позначку дубліката знято.");
+    });
+  }
+
+  const connected = status?.connection_state === "connected";
+  const viewContent: Record<AppView, { eyebrow: string; title: string; description: string }> = {
+    settings: { eyebrow: "Налаштування робочого простору", title: "Налаштування", description: "Підключіть Telegram і виберіть чат для моніторингу." },
+    inbox: { eyebrow: "Імпорт Telegram", title: "Повідомлення", description: "Технічна історія імпортованих повідомлень Telegram." },
+    projects: { eyebrow: "Облік витрат", title: "Проєкти", description: "Кількість чеків і сума витрат у гривнях за кожним проєктом." },
+    review: { eyebrow: "Перевірка людиною", title: "Перевірка чеків", description: "Виправляйте розпізнані дані та фіксуйте рішення щодо чеків." },
+    export: { eyebrow: "Звіти", title: "Експорт проєктів", description: "Завантажте впорядкований Excel-звіт із підсумками та розпізнаними чеками." },
+  };
+  const visibleUnassigned = unassigned.filter((receipt) => `${receipt.label_candidate ?? ""} ${receipt.text ?? ""} ${receipt.message_id}`.toLocaleLowerCase().includes(unassignedSearch.toLocaleLowerCase()));
+  const visibleUnassignedMessages = unassignedMessages.filter((item) => `${item.text} ${item.message_id}`.toLocaleLowerCase().includes(unassignedSearch.toLocaleLowerCase()));
+  const visibleReviewQueue = reviewQueue.filter((receipt) => {
+    const matchesStatus = reviewStatusFilter === "all"
+      || (reviewStatusFilter === "actionable" && ["pending", "possible_duplicate"].includes(receipt.status))
+      || receipt.status === reviewStatusFilter;
+    const searchable = `${receipt.chat_label ?? ""} ${receipt.source_text ?? ""} ${receipt.message_id} ${receipt.media_id} ${receipt.payable_total ?? ""}`.toLocaleLowerCase();
+    return matchesStatus && searchable.includes(reviewSearch.toLocaleLowerCase());
+  });
+  const actionableReviewCount = reviewQueue.filter((receipt) => ["pending", "possible_duplicate"].includes(receipt.status)).length;
+  const sortedProjectSummaries = [...projectSummaries].sort((left, right) => {
+    const order = (left.created_at ?? "").localeCompare(right.created_at ?? "") || left.project_id - right.project_id;
+    return projectSortOrder === "newest" ? -order : order;
+  });
+  const projectPageCount = Math.max(1, Math.ceil(sortedProjectSummaries.length / projectPageSize));
+  const visibleProjectSummaries = sortedProjectSummaries.slice((projectPage - 1) * projectPageSize, projectPage * projectPageSize);
+  React.useEffect(() => {
+    if (projectPage > projectPageCount) setProjectPage(projectPageCount);
+  }, [projectPage, projectPageCount]);
+
+  function downloadProjectExcel() {
+    if (exportProjectIds.length === 0) return;
+    void act(async () => {
+      const query = new URLSearchParams();
+      exportProjectIds.forEach((id) => query.append("project_id", String(id)));
+      const response = await fetch(`/api/v1/exports/projects.xlsx?${query}`, { credentials: "same-origin", cache: "no-store" });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(typeof payload.code === "string" ? errorMessages[payload.code] ?? "Не вдалося підготувати Excel-експорт." : "Не вдалося підготувати Excel-експорт.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "project-receipts.xlsx";
+      link.click();
+      URL.revokeObjectURL(url);
+      setMessage("Excel-файл із вибраними проєктами завантажено.");
+    });
+  }
+
+  return (
+    <main className="shell">
+      <a className="skip-link" href="#workspace-content">Перейти до основного вмісту</a>
+      <header className="topbar">
+        <div className="brand-mark" aria-hidden="true">R</div>
+        <div><p className="eyebrow">Приватний робочий простір</p><h1>Вхідні чеки</h1></div>
+        <span className="secure-pill">Доступ захищено</span>
+      </header>
+      <nav className="primary-nav" aria-label="Головна навігація">
+        {([ ["settings", "Налаштування"], ["projects", "Проєкти"], ["review", "Перевірка"], ["export", "Експорт"] ] as Array<[AppView, string]>).map(([key, label]) => <button key={key} type="button" className={`nav-item ${view === key ? "active" : ""}`} aria-current={view === key ? "page" : undefined} onClick={() => { window.history.pushState(null, "", `#${key}`); setView(key); setError(""); }}>
+          {label}{key === "review" && actionableReviewCount > 0 && <span className="nav-count">{actionableReviewCount}</span>}
+        </button>)}
+      </nav>
+      <section className="page-heading">
+        <div><p className="eyebrow">{viewContent[view].eyebrow}</p><h2>{viewContent[view].title}</h2><p>{viewContent[view].description}</p></div>
+        {view === "projects" && <button className="button button-primary" onClick={() => setShowProjectCreate((current) => !current)}>{showProjectCreate ? "Закрити" : "Додати проєкт"}</button>}
+        {view === "settings" && <div className={`connection-pill ${connected ? "is-connected" : ""}`}><span className="status-dot" />{connected ? "Telegram підключено" : status?.connection_state === "reauth_required" ? "Підключіть Telegram повторно" : "Telegram не підключено"}</div>}
+      </section>
+      {error && <div className="notice notice-error" role="alert">{error}</div>}
+      {message && <div className="notice notice-success" role="status">{message}</div>}
+      {initialLoading && <div className="loading-callout" role="status" aria-live="polite"><span className="loading-indicator" /> Завантаження даних…</div>}
+
+      <div id="workspace-content" tabIndex={-1}>
+      {view === "settings" && <>
+      <section className="settings-grid">
+        <article className="panel">
+          <div className="panel-heading"><div><p className="eyebrow">Обліковий запис</p><h3>Підключення Telegram</h3></div><span className={`state-tag ${connected ? "good" : ""}`}>{connected ? "Підключено" : "Потрібне налаштування"}</span></div>
+          {connected ? (
+            <div className="connected-block">
+              <div className="info-row"><span>Обліковий запис</span><strong>{status?.phone_hint ?? "Підключений обліковий запис"}</strong></div>
+              <p className="helper">Підключений обліковий запис використовуватиметься лише для читання вибраного чату.</p>
+              <button className="button button-danger-quiet" onClick={disconnect} disabled={busy}>Від’єднати Telegram</button>
+            </div>
+          ) : challengeId ? (
+            <form onSubmit={verifyLogin} className="form-stack">
+              <p className="helper">Введіть код, надісланий на номер {phoneHint}. Код можна використати один раз, він не зберігається.</p>
+              {!needsTwoFactor ? <label>Код входу в Telegram<input autoComplete="one-time-code" inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} required /></label> : <label>Пароль двоетапної перевірки<input type="password" autoComplete="current-password" value={twoFactorPassword} onChange={(e) => setTwoFactorPassword(e.target.value)} required /></label>}
+              <button className="button button-primary" disabled={busy}>{busy ? "Перевірка…" : needsTwoFactor ? "Підтвердити пароль" : "Підтвердити код"}</button>
+              <button className="button button-secondary" type="button" onClick={() => { setChallengeId(""); setNeedsTwoFactor(false); setCode(""); setTwoFactorPassword(""); }}>Почати спочатку</button>
+            </form>
+          ) : (
+            <form onSubmit={beginLogin} className="form-stack">
+              <p className="helper">Візьміть API-дані Telegram на my.telegram.org. Сеанс облікового запису буде зашифровано перед збереженням.</p>
+              <label>API ID Telegram<input inputMode="numeric" value={apiId} onChange={(e) => setApiId(e.target.value)} required /></label>
+              <label>API hash Telegram<input type="password" autoComplete="off" value={apiHash} onChange={(e) => setApiHash(e.target.value)} required /></label>
+              <label>Номер телефону<input type="tel" autoComplete="tel" placeholder="+380…" value={phone} onChange={(e) => setPhone(e.target.value)} required /></label>
+              <button className="button button-primary" disabled={busy || !csrfToken}>{busy ? "Надсилання коду…" : "Надіслати код входу"}</button>
+            </form>
+          )}
+        </article>
+
+        <article className="panel source-panel">
+          <div className="panel-heading"><div><p className="eyebrow">Джерело повідомлень</p><h3>Чат або канал</h3></div><span className={`state-tag ${status?.selected_source ? "good" : ""}`}>{status?.selected_source ? "Вибрано" : "Не вибрано"}</span></div>
+          <p className="helper">Зчитуватимуться лише повідомлення зі збереженого чату. Список показує назви й типи чатів, але не завантажує історію.</p>
+          {!connected ? <div className="empty-callout">Підключіть Telegram, щоб переглянути доступні чати.</div> : <>
+            <button className="button button-secondary" onClick={() => void act(loadDialogs)} disabled={busy}>{dialogs.length ? "Оновити список чатів" : "Завантажити список чатів"}</button>
+            {dialogs.length > 0 && <>
+              <label className="dialog-select">Оберіть джерело<select value={selectedDialog} onChange={(e) => setSelectedDialog(e.target.value)}><option value="">Оберіть чат або канал</option>{dialogs.map((dialog) => <option key={dialog.id} value={dialog.id}>{dialog.title} · {labelFor(dialog.type)}</option>)}</select></label>
+              <button className="button button-primary" onClick={saveSource} disabled={busy || !selectedDialog}>Зберегти джерело</button>
+            </>}
+            {status?.selected_source && <div className="saved-source"><span className="saved-label">Поточне джерело</span><strong>{status.selected_source.title}</strong><span>{labelFor(status.selected_source.type)} · ID {status.selected_source.id}</span></div>}
+            {status?.selected_source && <>
+              <label className="dialog-select">Інтервал автоматичного опитування, хвилини<input type="number" min={5} max={1440} step={1} value={pollInterval} onChange={(e) => setPollInterval(Number(e.target.value))} /></label>
+              <div className="action-row"><button className="button button-secondary" onClick={testSource} disabled={busy}>Перевірити джерело</button><button className="button button-secondary" onClick={savePollInterval} disabled={busy}>Зберегти інтервал</button></div>
+              <div className="action-row"><button className="button button-primary" onClick={pollNow} disabled={busy || pollStatus?.poll_status === "running" || pollStatus?.poll_status === "queued"}>Перевірити зараз</button><button className="button button-secondary" onClick={() => setPolling(!status.polling_enabled)} disabled={busy}>{status.polling_enabled ? "Призупинити опитування" : "Увімкнути опитування"}</button></div>
+              <div className="poll-summary"><span>Стан опитування</span><strong>{labelFor(pollStatus?.poll_status)}</strong>{pollStatus?.last_successful_poll_at && <span>Остання успішна перевірка: {localDate(pollStatus.last_successful_poll_at)}</span>}{pollStatus?.next_poll_at && status.polling_enabled && <span>Наступна перевірка: {localDate(pollStatus.next_poll_at)}</span>}{pollStatus?.last_poll_error_code && <span className="poll-error">Остання помилка: {errorMessages[pollStatus.last_poll_error_code] ?? "Помилка обробки"}</span>}</div>
+            </>}
+            <p className="helper small-helper">{status?.polling_enabled ? `Автоматичне опитування ввімкнено кожні ${status.poll_interval_minutes} minutes.` : "Автоматичне опитування призупинено. Джерело можна перевірити вручну."}</p>
+          </>}
+        </article>
+      </section>
+      <section className="provider-settings panel">
+        <div className="panel-heading"><div><p className="eyebrow">Розпізнавання чеків</p><h3>Сервіс OpenAI</h3></div><span className={`state-tag ${providerSettings?.configured ? "good" : ""}`}>{providerSettings?.configured ? "Налаштовано" : "Потрібне налаштування"}</span></div>
+        <p className="helper">API-ключ шифрується перед збереженням. Збережений ключ не передається в браузер. Використовуйте ключ робочого простору або ключ зі змінних середовища контейнера.</p>
+        <form className="provider-form" onSubmit={saveProviderSettings}>
+          <label>Модель OpenAI<input value={providerModel} onChange={(event) => setProviderModel(event.target.value)} required maxLength={120} disabled={useEnvironmentProvider} /></label>
+          <label>API-ключ OpenAI<input type="password" autoComplete="new-password" value={providerApiKey} onChange={(event) => setProviderApiKey(event.target.value)} placeholder={providerSettings?.credential_source === "workspace" ? "Залиште порожнім, щоб зберегти поточний ключ" : "Вставте API-ключ для зашифрованого збереження"} minLength={20} disabled={useEnvironmentProvider} /></label>
+          <label className="checkbox-label"><input type="checkbox" checked={useEnvironmentProvider} onChange={(event) => setUseEnvironmentProvider(event.target.checked)} /> Використовувати налаштування зі змінних середовища</label>
+          <div className="provider-status">Джерело ключа: <strong>{labelFor(providerSettings?.credential_source ?? "missing")}</strong></div>
+          <button className="button button-primary" disabled={busy || !csrfToken || !providerModel.trim()}>{busy ? "Збереження…" : "Зберегти налаштування OpenAI"}</button>
+        </form>
+        <div className="usage-section">
+          <div className="album-section-heading"><div><h4>Використання токенів</h4><p>Історія запитів до OpenAI за всіма моделями, з орієнтовною вартістю в доларах США.</p></div><button className="button button-secondary" onClick={() => refreshAction(refreshOpenAIUsage)} disabled={busy}>{busy ? "Оновлення…" : "Оновити"}</button></div>
+          {!openAIUsage?.totals.length ? <p className="helper">Використання з’явиться після наступного запиту до OpenAI.</p> : <div className="usage-table-wrap"><table className="usage-table"><thead><tr><th>Модель</th><th>Запити</th><th>Вхідні токени</th><th>З них кешовані</th><th>Вихідні токени</th><th>Орієнтовна вартість</th></tr></thead><tbody>{openAIUsage.totals.map((item) => <tr key={item.model}><td>{item.model}</td><td>{item.calls}</td><td>{item.input_tokens.toLocaleString("uk-UA")}</td><td>{item.cached_input_tokens.toLocaleString("uk-UA")}</td><td>{item.output_tokens.toLocaleString("uk-UA")}</td><td>{item.cost_usd === null ? "Ціну не налаштовано" : `$${item.cost_usd.toFixed(4)} USD`}</td></tr>)}</tbody></table></div>}
+          {openAIUsage?.daily.length ? <details className="usage-history"><summary>Історія за днями (останні 90 днів)</summary><div className="usage-table-wrap"><table className="usage-table"><thead><tr><th>Дата</th><th>Модель</th><th>Вхідні токени</th><th>Вихідні токени</th><th>Вартість</th></tr></thead><tbody>{openAIUsage.daily.map((item) => <tr key={`${item.day}-${item.model}`}><td>{item.day}</td><td>{item.model}</td><td>{item.input_tokens.toLocaleString("uk-UA")}</td><td>{item.output_tokens.toLocaleString("uk-UA")}</td><td>{item.cost_usd === null ? "—" : `$${item.cost_usd.toFixed(4)}`}</td></tr>)}</tbody></table></div></details> : null}
+          <p className="helper small-helper">Вартість розрахована за чинними тарифами API для відомої моделі. Суми в USD; невідомі моделі показують токени без вартості.</p>
+        </div>
+      </section>
+      </>}
+      {view === "inbox" && <section className="album-section">
+        <div className="album-section-heading"><div><p className="eyebrow">Імпортовані повідомлення Telegram</p><h2>Останні чеки</h2><p>Фото з одного альбому Telegram згруповані разом. Кожне зображення є окремим документом.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(refreshAlbums)}>{busy ? "Оновлення…" : "Оновити"}</button></div>
+        {albums.length === 0 ? <div className="empty-callout">Імпортованих повідомлень із чеками ще немає. Перевірте джерело, щоб завантажити нові повідомлення.</div> : <div className="album-list">{albums.map((album) => <article className="album-card" key={album.id}>
+          <div className="album-card-heading"><div><span className="saved-label">{album.grouped_id ? "Фотоальбом Telegram" : "Повідомлення з чеком"} · {quantity(album.messages.reduce((count, item) => count + item.media.length, 0), "зображення", "зображення", "зображень")}</span><h3>{album.label_candidate ?? (album.association_status === "needs_review" ? "Потрібно перевірити текст" : "Немає текстового підпису")}</h3></div><span className={`state-tag ${album.association_status === "resolved" ? "good" : ""}`}>{labelFor(album.association_status)}</span></div>
+          {album.label_evidence.length > 0 && <div className="album-evidence"><strong>Текст із повідомлень</strong>{album.label_evidence.map((item, index) => <p key={`${item.message_id ?? "evidence"}-${index}`}>{item.text ?? "Поруч є інший альбом"}{item.message_id ? ` · повідомлення ${item.message_id}` : ""}</p>)}</div>}
+          <div className="album-messages">{album.messages.map((item) => <div className="album-message" key={item.row_id}><div className="album-message-meta"><strong>Повідомлення {item.message_id}</strong><time>{localDate(item.sent_at)}</time></div>{item.text && <p>{item.text}</p>}{item.media.map((media, index) => <div className="document-candidate" key={media.id}><strong>Зображення {index + 1}</strong><span>{media.mime_type ?? "Зображення"} · {labelFor(media.download_state)}{media.size_bytes ? ` · ${Math.round(media.size_bytes / 1024)} КБ` : ""}</span></div>)}</div>)}</div>
+        </article>)}</div>}
+      </section>}
+      {view === "projects" && <>
+      {showProjectCreate && <form className="project-create-inline" onSubmit={(event) => { event.preventDefault(); void act(async () => { await api("/api/v1/projects", { method: "POST", body: JSON.stringify({ name: newProjectName }) }, csrfToken); setNewProjectName(""); setShowProjectCreate(false); await refreshProjectData(); setMessage("Проєкт додано."); }); }}>
+        <label htmlFor="new-project-name">Назва нового проєкту</label><div><input id="new-project-name" placeholder="Наприклад, Котедж Стрийська" value={newProjectName} onChange={(event) => setNewProjectName(event.target.value)} maxLength={120} autoFocus /><button className="button button-primary" disabled={busy || !newProjectName.trim()}>Додати</button></div>
+      </form>}
+      <section className="project-totals-section">
+        <div className="album-section-heading"><div><p className="eyebrow">Підсумок</p><h2>Витрати за проєктами</h2><p>У підсумок входять чеки з розпізнаною сумою. Валюта — гривня.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(refreshProjectSummaries)}>{busy ? "Оновлення…" : "Оновити"}</button></div>
+        <div className="project-list-controls"><label>Сортувати за датою створення<select value={projectSortOrder} onChange={(event) => setProjectSortOrder(event.target.value as "newest" | "oldest")}><option value="newest">Спочатку нові</option><option value="oldest">Спочатку старі</option></select></label><label>Проєктів на сторінці<select value={projectPageSize} onChange={(event) => { setProjectPageSize(Number(event.target.value)); setProjectPage(1); }}>{[10, 15, 20].map((size) => <option key={size} value={size}>{size}</option>)}</select></label></div>
+        {projectSummaries.length === 0 ? <div className="empty-callout">Ще немає проєктів із чеками.</div> : <div className="project-summary-grid">{visibleProjectSummaries.map((summary) => {
+          const receiptsCount = Object.values(summary.counts).reduce((total, count) => total + count, 0);
+          const totalUAH = summary.totals_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.confirmed_paid) + Number(item.payment_unverified), 0);
+          return <article className="project-summary-card" key={summary.project_id}>
+          <div className="project-summary-title"><h3>{summary.project_name}</h3><small>Створено: {summary.created_at ? localDate(summary.created_at) : "дата невідома"}</small></div>
+          <button className="project-summary-open" type="button" aria-expanded={selectedProjectId === summary.project_id} onClick={() => void openProject(summary.project_id)}><strong>{quantity(receiptsCount, "чек", "чеки", "чеків")}</strong><span>Сума: {formatUAH(totalUAH)}</span><small>{selectedProjectId === summary.project_id ? "Згорнути чеки ↑" : "Переглянути чеки ↓"}</small></button>
+          {selectedProjectId === summary.project_id && <div className="project-accordion" aria-label={`Чеки проєкту ${summary.project_name}`}>
+            <div className="project-accordion-heading"><strong>Чеки проєкту</strong><button className="button button-secondary" onClick={() => void act(() => archiveProject(summary.project_id))} disabled={busy}>Архівувати проєкт</button></div>
+            {projectLoading ? <div className="loading-callout" role="status"><span className="loading-indicator" /> Завантаження чеків…</div> : projectReceipts.length === 0 ? <div className="empty-callout">У цьому проєкті ще немає чеків.</div> : <div className="project-receipt-list">{projectReceipts.map((receipt, index) => <article className="project-receipt-row" key={receipt.source_type === "image" ? `image-${receipt.media_id}` : `text-${receipt.text_receipt_id}`}><div><strong>Чек №{index + 1} · {receipt.payable_total ? formatUAH(receipt.payable_total) : "Суму ще не визначено"}</strong>{receipt.source_type === "text" && receipt.source_text && <span>Текст Telegram: {receipt.source_text}</span>}</div>{receipt.source_type === "image" && receipt.media_id !== null && <button className="button button-secondary" onClick={() => { window.history.pushState(null, "", "#review"); setView("review"); void openReview(receipt.media_id!); }}>Відкрити чек</button>}{receipt.source_type === "text" && receipt.text_receipt_id !== null && <div className="receipt-reassign"><label htmlFor={`reassign-text-${receipt.text_receipt_id}`}>Перенести до проєкту<select id={`reassign-text-${receipt.text_receipt_id}`} value={textReceiptAssignments[receipt.text_receipt_id] ?? String(selectedProjectId)} onChange={(event) => setTextReceiptAssignments((current) => ({ ...current, [receipt.text_receipt_id!]: event.target.value }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><button className="button button-secondary" disabled={busy || !textReceiptAssignments[receipt.text_receipt_id] || textReceiptAssignments[receipt.text_receipt_id] === String(selectedProjectId)} onClick={() => void act(async () => { const targetProjectId = Number(textReceiptAssignments[receipt.text_receipt_id!]); await api(`/api/v1/text-receipts/${receipt.text_receipt_id}/project`, { method: "PUT", body: JSON.stringify({ project_id: targetProjectId }) }, csrfToken); await Promise.all([refreshProjectData(), refreshProjectSummaries()]); const currentProjectId = selectedProjectId; if (currentProjectId !== null) { const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${currentProjectId}/receipts?limit=100`); setProjectReceipts(result.receipts); setProjectHasMore(result.pagination.has_more); } setTextReceiptAssignments((current) => { const next = { ...current }; delete next[receipt.text_receipt_id!]; return next; }); setMessage("Текстовий чек перенесено до іншого проєкту."); })}>Перенести</button></div>}</article>)}</div>}
+            {!projectLoading && projectReceipts.length > 0 && <p className="project-receipt-total">Разом: {formatUAH(totalUAH)}</p>}
+            {projectHasMore && <button className="button button-secondary load-more" disabled={busy || projectLoadingMore} onClick={() => void loadMoreProjectReceipts()}>{projectLoadingMore ? "Завантаження…" : "Завантажити ще чеки"}</button>}
+          </div>}
+        </article>})}</div>}
+        {projectPageCount > 1 && <nav className="pagination-controls" aria-label="Сторінки проєктів"><button className="button button-secondary" disabled={projectPage <= 1} onClick={() => setProjectPage((page) => page - 1)}>Попередня</button><span>Сторінка {projectPage} з {projectPageCount} · {sortedProjectSummaries.length} проєктів</span><button className="button button-secondary" disabled={projectPage >= projectPageCount} onClick={() => setProjectPage((page) => page + 1)}>Наступна</button></nav>}
+      </section>
+      <section className="projects-section">
+        <div className="album-section-heading"><div><p className="eyebrow">Організація</p><h2>Проєкти</h2><p>Керуйте проєктами та призначайте непризначені чеки й повідомлення.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(refreshProjectData)}>{busy ? "Оновлення…" : "Оновити"}</button></div>
+        <div className="project-workspace">
+          <article className="panel project-panel">
+            <div className="panel-heading"><div><p className="eyebrow">Черга призначення</p><h3>Непризначені чеки й повідомлення</h3></div><span className="state-tag">{unassigned.length + unassignedMessages.length} записів</span></div>
+            <p className="helper">ШІ автоматично додає чіткі витрати до проєкту. Повідомлення з неоднозначною сумою чи об’єктом залишаються тут із підказками для перевірки.</p>
+            <label className="search-field">Пошук непризначених записів<input type="search" value={unassignedSearch} onChange={(event) => setUnassignedSearch(event.target.value)} placeholder="Текст, проєкт або номер повідомлення" /></label>
+            {unassigned.length === 0 && unassignedMessages.length === 0 ? <div className="empty-callout">Немає непризначених фото чи текстових повідомлень.</div> : <>
+            {unassigned.length > 0 && visibleUnassigned.length === 0 && <div className="empty-callout">Непризначених зображень за цим запитом немає.</div>}
+            {visibleUnassigned.length > 0 && <div className="unassigned-list">{visibleUnassigned.map((receipt) => <div className="unassigned-item" key={receipt.media_id}>
+              <div><strong>{receipt.label_candidate ?? (receipt.association_status === "needs_review" ? "Суперечливі повідомлення чату" : receipt.text ?? "Чек без проєкту")}</strong><span>Повідомлення {receipt.message_id} · {localDate(receipt.sent_at)} · {labelFor(receipt.download_state)}</span></div>
+              {receipt.association_status === "needs_review" && <span className="review-flag">Перевірити підпис</span>}
+              <div className="assign-row"><select aria-label={`Призначити зображення ${receipt.media_id}`} value={assignments[receipt.media_id] ?? ""} onChange={(event) => setAssignments((current) => ({ ...current, [receipt.media_id]: event.target.value }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><button className="button button-primary" disabled={busy || !assignments[receipt.media_id]} onClick={() => void act(async () => { await api(`/api/v1/media/${receipt.media_id}/project`, { method: "PUT", body: JSON.stringify({ project_id: Number(assignments[receipt.media_id]) }) }, csrfToken); await refreshProjectData(); await refreshProjectSummaries(); })}>Призначити</button></div>
+            </div>)}</div>}
+            {unassignedHasMore && <button className="button button-secondary load-more" disabled={busy} onClick={() => void act(loadMoreUnassigned)}>Завантажити ще непризначені чеки</button>}
+            {unassignedMessages.length > 0 && <section className="unassigned-text-section"><h4>Текстові повідомлення для перевірки</h4>{visibleUnassignedMessages.length === 0 ? <div className="empty-callout">Текстових повідомлень за цим запитом немає.</div> : <div className="unassigned-list">{visibleUnassignedMessages.map((item) => {
+              const suggestedProject = item.suggested_project
+                ? projects.find((project) => !project.is_archived && project.name.trim().replace(/\s+/g, " ").toLocaleLowerCase("uk-UA") === item.suggested_project?.trim().replace(/\s+/g, " ").toLocaleLowerCase("uk-UA"))
+                : undefined;
+              const draft = textReceiptDrafts[item.message_row_id] ?? { projectId: suggestedProject ? String(suggestedProject.id) : "", amount: item.suggested_amount ?? "" };
+              const analysisLabel = item.analysis_state === "processing" ? "Розпізнаємо повідомлення…"
+                : item.classification === "expense" ? `Схоже на витрату · впевненість: ${labelFor(item.confidence)}`
+                  : item.classification === "not_expense" ? `Схоже, це не витрата · впевненість: ${labelFor(item.confidence)}`
+                    : item.analysis_state === "failed" ? "Не вдалося автоматично розпізнати повідомлення"
+                      : item.analysis_state === "complete" ? "Потрібна ручна перевірка" : null;
+              return <article className="unassigned-item unassigned-text-item" key={item.message_row_id}>
+                <div><strong>Повідомлення {item.message_id} · {localDate(item.sent_at)}</strong><p className="unassigned-message-text">{item.text}</p>{analysisLabel && <span className="review-flag">{analysisLabel}</span>}{item.suggested_amount && <p className="helper">Знайдена сума: {formatUAH(item.suggested_amount)}{item.suggested_project ? ` · Об’єкт: ${item.suggested_project}` : ""}</p>}{item.analysis_evidence && <p className="helper">Підстава: {item.analysis_evidence}</p>}</div>
+                <div className="text-receipt-entry"><label>Сума, грн<input type="number" min="0" step="0.01" value={draft.amount} onChange={(event) => setTextReceiptDrafts((current) => ({ ...current, [item.message_row_id]: { ...draft, amount: event.target.value } }))} placeholder="Наприклад, 3005" /></label><label>Проєкт<select value={draft.projectId} onChange={(event) => setTextReceiptDrafts((current) => ({ ...current, [item.message_row_id]: { ...draft, projectId: event.target.value } }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label></div>
+                <div className="action-row"><button className="button button-primary" disabled={busy || !draft.amount || !draft.projectId} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/text-receipt`, { method: "POST", body: JSON.stringify({ project_id: Number(draft.projectId), payable_total: draft.amount }) }, csrfToken); setTextReceiptDrafts((current) => { const next = { ...current }; delete next[item.message_row_id]; return next; }); await refreshProjectData(); await refreshProjectSummaries(); setMessage("Текстове повідомлення додано до проєкту як чек."); })}>Додати як чек</button><button className="button button-secondary" disabled={busy} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/ignore`, { method: "POST", body: "{}" }, csrfToken); await refreshProjectData(); setMessage("Повідомлення позначено як не витрата."); })}>Не витрата</button><button className="button button-danger-quiet" disabled={busy} onClick={() => { if (!window.confirm(`Видалити повідомлення ${item.message_id} з робочого простору? Це також видалить його текст із локальної бази.`)) return; void act(async () => { await api(`/api/v1/messages/${item.message_row_id}`, { method: "DELETE" }, csrfToken); await refreshProjectData(); setMessage("Повідомлення видалено."); }); }}>Видалити</button></div>
+              </article>;
+            })}</div>}{unassignedMessagesHasMore && <button className="button button-secondary load-more" disabled={busy} onClick={() => void act(loadMoreUnassignedMessages)}>Завантажити ще повідомлення</button>}</section>}
+            </>}
+            {ignoredTextMessages.length > 0 && <details className="archived-projects"><summary>Автоматично позначені як «Не витрата» ({ignoredTextMessages.length})</summary><div className="project-list">{ignoredTextMessages.map((item) => <div className="archived-project-item" key={item.message_row_id}><div><strong>Повідомлення {item.message_id} · {labelFor(item.confidence)} впевненість</strong><span>{item.text}</span>{item.evidence_text && <span>Підстава: {item.evidence_text}</span>}</div><button className="button button-secondary" disabled={busy} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/restore`, { method: "POST", body: "{}" }, csrfToken); await refreshProjectData(); setMessage("Повідомлення повернуто до черги перевірки."); })}>Повернути в чергу</button></div>)}</div></details>}
+            <details className="archived-projects"><summary>Архівні проєкти ({projects.filter((project) => project.is_archived).length})</summary>
+              {projects.filter((project) => project.is_archived).length === 0 ? <p className="helper">Архівних проєктів поки немає.</p> : <div className="project-list">{projects.filter((project) => project.is_archived).map((project) => <div className="archived-project-item" key={project.id}><div><strong>{project.name}</strong><span>{quantity(project.receipt_count, "чек", "чеки", "чеків")}</span></div><button className="button button-secondary" disabled={busy} onClick={() => void act(() => restoreProject(project.id))}>Повернути</button></div>)}</div>}
+            </details>
+          </article>
+        </div>
+      </section>
+      </>}
+      {view === "export" && <section className="export-section panel">
+        <div className="panel-heading"><div><p className="eyebrow">Формат Excel</p><h3>Проєкти для експорту</h3></div><span className="state-tag">{exportProjectIds.length} з {projects.length} вибрано</span></div>
+        <p className="helper">У файл увійдуть розпізнані чеки у гривнях. Експорт містить підсумок для кожного проєкту й окремий аркуш із деталями чеків та текстом Telegram.</p>
+        <label className="export-select-all"><input type="checkbox" checked={projects.length > 0 && exportProjectIds.length === projects.length} onChange={(event) => setExportProjectIds(event.target.checked ? projects.map((project) => project.id) : [])} /> Вибрати всі проєкти</label>
+        {projects.length === 0 ? <div className="empty-callout">Спочатку створіть проєкт або призначте йому чек.</div> : <div className="export-project-list">{[...projects].sort((a, b) => a.created_at.localeCompare(b.created_at)).map((project) => <label className="export-project-option" key={project.id}><input type="checkbox" checked={exportProjectIds.includes(project.id)} onChange={(event) => setExportProjectIds((current) => event.target.checked ? [...current, project.id] : current.filter((id) => id !== project.id))} /><span><strong>{project.name}</strong><small>{project.receipt_count} чеків · створено {localDate(project.created_at)}{project.is_archived ? " · архівний" : ""}</small></span></label>)}</div>}
+        <div className="action-row"><button className="button button-primary" disabled={busy || exportProjectIds.length === 0} onClick={downloadProjectExcel}>{busy ? "Готуємо Excel…" : "Завантажити Excel"}</button></div>
+      </section>}
+      {view === "review" && <section className="review-section">
+        <div className="album-section-heading"><div><p className="eyebrow">Перевірка людиною</p><h2>Перевірка чеків</h2><p>Перегляньте оригінал і повідомлення Telegram. Виправлені дані зберігаються окремо від результату моделі.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(async () => { await refreshReviewQueue(); await refreshProjectSummaries(); })}>{busy ? "Оновлення…" : "Оновити чергу"}</button></div>
+        <div className="review-workspace">
+          <aside className="review-queue panel"><div className="panel-heading"><div><p className="eyebrow">Черга перевірки</p><h3>Потребують уваги</h3></div><span className="state-tag">{actionableReviewCount}</span></div>
+            <div className="queue-filters"><label>Пошук чеків<input type="search" value={reviewSearch} onChange={(event) => setReviewSearch(event.target.value)} placeholder="Текст, повідомлення або сума" /></label><label>Статус<select value={reviewStatusFilter} onChange={(event) => setReviewStatusFilter(event.target.value)}><option value="actionable">Потребують уваги</option><option value="all">Усі статуси</option>{["processing", "pending", "extracted", "confirmed", "rejected", "possible_duplicate", "duplicate"].map((item) => <option key={item} value={item}>{item === "pending" ? "Потребує перевірки" : item === "extracted" ? "Розпізнано" : labelFor(item)}</option>)}</select></label></div>
+            {reviewQueue.length === 0 ? <div className="empty-callout">Немає чеків для перевірки.</div> : visibleReviewQueue.length === 0 ? <div className="empty-callout">За цими фільтрами чеків немає.</div> : <div className="review-queue-list">{visibleReviewQueue.map((item) => <button className={`review-queue-item ${reviewDetail?.media_id === item.media_id ? "selected" : ""}`} key={item.media_id} onClick={() => void openReview(item.media_id)}>
+              <span className="review-queue-title">{item.amount_missing ? (item.extraction_status === "extracted" ? "Суму не вказано" : labelFor(item.extraction_status)) : `${item.currency ?? ""} ${item.payable_total ?? ""}`}</span>
+              <span>{item.chat_label ?? item.source_text ?? `Повідомлення ${item.message_id}`}</span>
+              <small>Повідомлення {item.message_id} · {reviewStateLabel(item.status, item.extraction_status, item.payable_total, item.currency)} · {localDate(item.sent_at)}</small>
+            </button>)}</div>}
+            {reviewHasMore && <button className="button button-secondary load-more" disabled={busy} onClick={() => void act(loadMoreReviewQueue)}>Завантажити ще чеки</button>}
+          </aside>
+          {!reviewDetail || !reviewDraft ? <article className="panel review-empty"><div className="empty-callout">Оберіть зображення, щоб переглянути чек, розпізнані дані та повідомлення-джерело.</div></article> : <article className="panel review-detail">
+            <div className="panel-heading"><div><p className="eyebrow">Чек №{reviewDetail.media_id}</p><h3>{reviewStateLabel(reviewDetail.review.status, reviewDetail.extraction_status, reviewDetail.review.payable_total, reviewDetail.review.currency, reviewDetail.review.confirmation_source)}</h3></div><span className={`state-tag ${reviewDetail.review.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(reviewDetail.review.status, reviewDetail.extraction_status, reviewDetail.review.payable_total, reviewDetail.review.currency, reviewDetail.review.confirmation_source)}</span></div>
+            {reviewDetail.download_state === "downloaded" && <img className="receipt-image" src={reviewDetail.image_url} alt={`Оригінал чека з повідомлення Telegram ${reviewDetail.message_id}`} />}
+            {reviewDetail.exact_duplicate_of_media_id !== null && <div className="model-candidate">Точний дублікат зображення чека №{reviewDetail.exact_duplicate_of_media_id}. Зображення збережено, повторне розпізнавання не виконувалося. <button className="button button-secondary" onClick={() => void openReview(reviewDetail.exact_duplicate_of_media_id!)}>Відкрити оригінальний чек</button></div>}
+            <div className="source-context"><strong>{reviewDetail.chat_title ?? `Чат Telegram ${reviewDetail.chat_id}`}</strong><span>Повідомлення {reviewDetail.message_id} · {localDate(reviewDetail.sent_at)}</span><span>Файл: {reviewDetail.mime_type ?? "тип не визначено"} · {labelFor(reviewDetail.download_state)}</span>{reviewDetail.grouped_id && <span>Альбом {reviewDetail.grouped_id}</span>}{reviewDetail.source_text && <p>{reviewDetail.source_text}</p>}{reviewDetail.chat_label && <p>Підпис чату: {reviewDetail.chat_label} · {labelFor(reviewDetail.label_source)}</p>}{reviewDetail.label_evidence.map((item, index) => item.text && <small key={`${item.message_id}-${index}`}>Повідомлення-джерело {item.message_id}: {item.text}</small>)}</div>
+            <div className="review-status-line"><span>Розпізнавання: {labelFor(reviewDetail.extraction_status)}</span>{reviewDetail.last_error_code && <span className="poll-error">Проблема: {errorMessages[reviewDetail.last_error_code] ?? "Помилка обробки"}</span>}</div>
+            {reviewDetail.extraction.payable_total && !reviewDetail.review.currency && <p className="model-candidate">Суму розпізнано, але валюту не визначено. Для підсумків за проєктом потрібна валюта.</p>}
+            {reviewDetail.extraction.model && <div className="extraction-provenance">Модель {reviewDetail.extraction.model} · версія запиту {reviewDetail.extraction.prompt_version} · SHA-256 зображення: {reviewDetail.image_sha256}</div>}
+            {(reviewDetail.extraction.evidence_text || reviewDetail.extraction.printed_project_label) && <div className="model-output">{reviewDetail.extraction.evidence_text && <p>Дані з чека: {reviewDetail.extraction.evidence_text}</p>}{reviewDetail.extraction.printed_project_label && <p>Підпис проєкту на чеку: {reviewDetail.extraction.printed_project_label}</p>}</div>}
+            <form className="review-form" onSubmit={(event) => { event.preventDefault(); saveReview(); }}>
+              <label>Сума до сплати<input type="number" min="0" step="0.0001" value={reviewDraft.payable_total} onChange={(event) => setReviewDraft({ ...reviewDraft, payable_total: event.target.value })} placeholder="Суму не вказано" /></label>
+              <label>Валюта<input value={reviewDraft.currency} onChange={(event) => setReviewDraft({ ...reviewDraft, currency: event.target.value.toUpperCase() })} maxLength={3} placeholder="UAH" /></label>
+              <label>Дата чека<input type="date" value={reviewDraft.receipt_date} onChange={(event) => setReviewDraft({ ...reviewDraft, receipt_date: event.target.value })} /></label>
+              <label>Тип документа<select value={reviewDraft.document_type} onChange={(event) => setReviewDraft({ ...reviewDraft, document_type: event.target.value })}>{["receipt", "invoice", "order_confirmation", "other", "unknown"].map((value) => <option key={value} value={value}>{labelFor(value)}</option>)}</select></label>
+              <label>Статус оплати<select value={reviewDraft.payment_mark} onChange={(event) => setReviewDraft({ ...reviewDraft, payment_mark: event.target.value })}>{["paid", "unpaid", "partial", "unknown"].map((value) => <option key={value} value={value}>{labelFor(value)}</option>)}</select></label>
+              <label>Проєкт<select value={reviewDraft.project_id} onChange={(event) => setReviewDraft({ ...reviewDraft, project_id: event.target.value })}><option value="">Проєкт не вибрано</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+              {reviewDetail.extraction.amount_candidate && <p className="model-candidate">Модель пропонує суму: {reviewDetail.extraction.amount_candidate} · тип суми {labelFor(reviewDetail.extraction.amount_role)} · впевненість {labelFor(reviewDetail.extraction.amount_confidence)}</p>}
+              {reviewDetail.extraction.uncertainty_reason && <p className="model-candidate">Примітка моделі: {reviewDetail.extraction.uncertainty_reason}</p>}
+              <div className="action-row review-actions"><button className="button button-secondary" type="submit" disabled={busy}>Зберегти виправлення</button><button className="button button-primary" type="button" onClick={confirmReview} disabled={busy}>Підтвердити чек</button><button className="button button-danger-quiet" type="button" onClick={() => receiptDecision("reject")} disabled={busy}>Відхилити</button><button className="button button-secondary" type="button" disabled={busy || !reviewDraft.project_id || reviewDraft.project_id === String(reviewDetail.review.project_id)} onClick={() => void act(async () => { const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}`, { method: "PATCH", body: JSON.stringify({ project_id: Number(reviewDraft.project_id) }) }, csrfToken); applyReviewResponse(result); await Promise.all([refreshReviewQueue(), refreshProjectSummaries()]); setMessage("Чек перенесено до вибраного проєкту."); })}>Перенести до проєкту</button><button className="button button-secondary" type="button" onClick={() => receiptDecision("possible-duplicate")} disabled={busy}>Позначити як можливий дублікат</button></div>
+            </form>
+            {reviewDetail.possible_duplicate_matches.length > 0 && <div className="duplicate-resolution"><h4>Можливі дублікати</h4>{reviewDetail.possible_duplicate_matches.map((match) => <div className="model-candidate" key={match.match_id}><label><input type="radio" name="duplicate-target" value={match.media_id} checked={duplicateTargetId === String(match.media_id)} onChange={() => setDuplicateTargetId(String(match.media_id))} /> Чек №{match.media_id} · повідомлення {match.message_id} · {match.currency ?? ""} {match.payable_total ?? "суму не визначено"} · збіг {Math.round(match.similarity_score * 100)}%</label><small>Підстава: {match.reasons.join(", ")}</small></div>)}<div className="action-row"><button className="button button-danger-quiet" onClick={() => resolveDuplicate(true)} disabled={busy || !duplicateTargetId}>Підтвердити дублікат</button><button className="button button-secondary" onClick={() => resolveDuplicate(false)} disabled={busy || !duplicateTargetId}>Не є дублікатом</button></div></div>}
+            {reviewDetail.review.status === "possible_duplicate" && reviewDetail.possible_duplicate_matches.length === 0 && <div className="duplicate-resolution"><p>Цей чек вручну позначено як можливий дублікат.</p><label>Дублікат чека<select value={duplicateTargetId} onChange={(event) => setDuplicateTargetId(event.target.value)}><option value="">Оберіть інше зображення</option>{reviewQueue.filter((item) => item.media_id !== reviewDetail.media_id).map((item) => <option key={item.media_id} value={item.media_id}>Зображення {item.media_id} · повідомлення {item.message_id}</option>)}</select></label><div className="action-row"><button className="button button-danger-quiet" onClick={() => resolveDuplicate(true)} disabled={busy || !duplicateTargetId}>Підтвердити дублікат</button><button className="button button-secondary" onClick={() => resolveDuplicate(false)} disabled={busy}>Зняти позначку</button></div></div>}
+            <div className="review-history"><h4>Історія виправлень і рішень</h4>{reviewDetail.history.length === 0 ? <p>Змін від користувача ще немає.</p> : reviewDetail.history.map((event) => <details key={event.id}><summary>{labelFor(event.action)} · {event.reviewer_email === "automatic@receipt-inbox.local" ? "Автоматичне розпізнавання" : event.reviewer_email} · {localDate(event.created_at)}</summary><pre>{JSON.stringify({ До: localizedHistory(event.before), Після: localizedHistory(event.after) }, null, 2)}</pre></details>)}</div>
+          </article>}
+        </div>
+      </section>}
+      {view === "inbox" && <section className="extraction-section">
+        <div className="album-section-heading"><div><p className="eyebrow">Обробка зображень</p><h2>Розпізнавання чеків</h2><p>Розпізнані дані не підтверджені. Відсутні або сумнівні суми можна виправити.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(async () => { await refreshExtractions(); await refreshReviewQueue(); })}>{busy ? "Оновлення…" : "Оновити"}</button></div>
+        {extractions.length === 0 ? <div className="empty-callout">Немає зображень чеків у черзі на розпізнавання.</div> : <div className="extraction-list">{extractions.map((item) => <article className="extraction-card" key={item.media_id}>
+          <div className="extraction-card-heading"><div><span className="saved-label">Зображення · повідомлення {item.message_id}</span><h3>{item.payable_total && item.currency ? `${item.currency} ${item.payable_total}` : "Суму потрібно перевірити"}</h3></div><span className={`state-tag ${item.extraction_status === "extracted" ? "good" : ""}`}>{labelFor(item.extraction_status)}</span></div>
+          {item.extraction_status === "extracted" ? <div className="extraction-fields"><span>Документ: {labelFor(item.document_type)}</span><span>Дата: {item.receipt_date ?? "не знайдено"}</span><span>Оплата: {labelFor(item.payment_mark)}</span><span>Тип суми: {labelFor(item.amount_role)} · впевненість: {labelFor(item.amount_confidence)}</span>{item.amount_candidate && !item.payable_total && <span>Непідтверджена сума: {item.amount_candidate}</span>}{item.printed_project_label && <span>Підпис проєкту на чеку: {item.printed_project_label}</span>}{item.uncertainty_reason && <span>Примітка: {item.uncertainty_reason}</span>}{item.evidence_text && <p>{item.evidence_text}</p>}<small>Модель {item.model} · версія запиту {item.prompt_version} · не підтверджено</small></div> : <div className="extraction-fields"><span>Зображення: {labelFor(item.download_state)}</span>{item.attempt_count > 0 && <span>Спроби: {item.attempt_count}</span>}{item.last_error_code && <span className="poll-error">Остання помилка: {errorMessages[item.last_error_code] ?? "Помилка обробки"}</span>}</div>}
+        </article>)}</div>}
+      </section>}
+      </div>
+      <footer className="page-foot">Дані Telegram і ключі сеансу не показуються після збереження.</footer>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);

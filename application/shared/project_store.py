@@ -1,0 +1,450 @@
+"""Canonical project discovery and media-assignment persistence."""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import text
+
+from shared.audit import engine
+
+
+class ProjectStoreError(ValueError):
+    def __init__(self, code: str, status_code: int = 400):
+        super().__init__(code)
+        self.code = code
+        self.status_code = status_code
+
+
+def normalize_project_label(value: str) -> str:
+    return re.sub(r"\s+", " ", value, flags=re.UNICODE).strip().casefold()
+
+
+def _validated_name(value: str) -> tuple[str, str]:
+    name = value.strip()
+    normalized = normalize_project_label(name)
+    if not normalized or len(name) > 120:
+        raise ProjectStoreError("invalid_project_name")
+    return name, normalized
+
+
+def resolve_album_project(connection, album_id: int) -> None:
+    """Resolve only explicit, unambiguous Telegram text; never use OCR/model guesses."""
+    album = connection.execute(
+        text(
+            """SELECT id, chat_id, label_candidate, label_source, association_status, label_evidence
+               FROM telegram_albums WHERE id = :id FOR UPDATE"""
+        ),
+        {"id": album_id},
+    ).mappings().one()
+    if album["association_status"] == "resolved" and album["label_candidate"]:
+        try:
+            _, normalized_label = _validated_name(album["label_candidate"])
+        except ProjectStoreError:
+            normalized_label = None
+        if normalized_label and connection.execute(
+            text("SELECT 1 FROM projects WHERE normalized_name = :normalized AND is_archived = TRUE"),
+            {"normalized": normalized_label},
+        ).first():
+            # Archived projects keep their existing receipts but do not receive newly imported ones.
+            return
+    connection.execute(
+        text(
+            """UPDATE media_files SET project_id = NULL, project_assignment_source = NULL,
+                      updated_at = now()
+               WHERE project_assignment_source = 'telegram_label'
+                 AND telegram_message_id IN (SELECT id FROM telegram_messages WHERE album_id = :album_id)"""
+        ),
+        {"album_id": album_id},
+    )
+    if album["association_status"] != "resolved" or not album["label_candidate"]:
+        return
+
+    try:
+        name, normalized = _validated_name(album["label_candidate"])
+    except ProjectStoreError:
+        # Keep an oversized caption visible in context, but do not fail or block polling.
+        return
+    # Serialize a given normalized label across concurrent ingestion and reviewer writes.
+    connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:label, 0))"), {"label": normalized})
+    match = connection.execute(
+        text(
+            "SELECT id FROM projects WHERE normalized_name = :normalized LIMIT 1"
+        ),
+        {"normalized": normalized},
+    ).first()
+    outcome = "matched"
+    if match:
+        project_id = int(match[0])
+    else:
+        row = connection.execute(
+            text(
+                """INSERT INTO projects (name, normalized_name, created_from)
+                   VALUES (:name, :normalized, 'telegram_label') RETURNING id"""
+            ),
+            {"name": name, "normalized": normalized},
+        ).mappings().one()
+        project_id = int(row["id"])
+        outcome = "created"
+
+    evidence = album["label_evidence"] or []
+    if isinstance(evidence, str):
+        import json
+        evidence = json.loads(evidence)
+    source_message_id = next(
+        (
+            item.get("message_id") for item in evidence
+            if item.get("text", "").strip() == album["label_candidate"].strip()
+        ),
+        None,
+    )
+    connection.execute(
+        text(
+            """INSERT INTO project_label_events
+                   (project_id, album_id, chat_id, source_message_id, source_label, outcome)
+               VALUES (:project_id, :album_id, :chat_id, :source_message_id, :label, :outcome)
+               ON CONFLICT (album_id, project_id, source_label, outcome) DO NOTHING"""
+        ),
+        {"project_id": project_id, "album_id": album_id, "chat_id": album["chat_id"],
+         "source_message_id": source_message_id, "label": album["label_candidate"], "outcome": outcome},
+    )
+    connection.execute(
+        text(
+            """UPDATE media_files SET project_id = :project_id,
+                      project_assignment_source = 'telegram_label', updated_at = now()
+               WHERE telegram_message_id IN (SELECT id FROM telegram_messages WHERE album_id = :album_id)
+                 AND (project_id IS NULL OR project_assignment_source = 'telegram_label')"""
+        ),
+        {"project_id": project_id, "album_id": album_id},
+    )
+
+
+def list_projects() -> list[dict[str, Any]]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                """SELECT p.id, p.name, p.created_from, p.created_at, p.is_archived,
+                          count(DISTINCT m.id) AS media_receipt_count,
+                          count(DISTINCT tr.id) AS text_receipt_count
+                   FROM projects p
+                   LEFT JOIN media_files m ON m.project_id = p.id
+                   LEFT JOIN text_receipts tr ON tr.project_id = p.id AND tr.status = 'confirmed'
+                   GROUP BY p.id ORDER BY p.name"""
+            )
+        ).mappings().all()
+    return [
+        {"id": int(row["id"]), "name": row["name"], "created_from": row["created_from"],
+         "created_at": row["created_at"].isoformat(),
+         "is_archived": bool(row["is_archived"]),
+         "receipt_count": int(row["media_receipt_count"]) + int(row["text_receipt_count"])}
+        for row in rows
+    ]
+
+
+def list_project_receipts(project_id: int, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+    with engine.connect() as connection:
+        if not connection.execute(text("SELECT 1 FROM projects WHERE id = :id"), {"id": project_id}).first():
+            raise ProjectStoreError("project_not_found", 404)
+        rows = connection.execute(
+            text(
+                """SELECT * FROM (
+                       SELECT media.id AS media_id, NULL::BIGINT AS text_receipt_id,
+                              media.id AS sort_id, 'image'::TEXT AS source_type,
+                              message.message_id, message.sent_at,
+                              COALESCE(review.receipt_date, extraction.receipt_date) AS receipt_date,
+                              COALESCE(review.payable_total, extraction.payable_total) AS payable_total,
+                              COALESCE(review.currency, extraction.currency) AS currency,
+                              CASE
+                                WHEN media.exact_duplicate_of_media_id IS NOT NULL OR review.status = 'duplicate'
+                                  THEN 'duplicate'
+                                WHEN EXISTS (SELECT 1 FROM receipt_duplicate_matches dup_match
+                                             WHERE dup_match.status = 'possible'
+                                               AND media.id IN (dup_match.candidate_media_id, dup_match.matched_media_id))
+                                  THEN 'possible_duplicate'
+                                ELSE COALESCE(review.status, 'pending')
+                              END AS status,
+                              COALESCE(review.payment_mark, extraction.payment_mark) AS payment_mark,
+                              media.download_state, job.status AS job_status,
+                              COALESCE(review.project_id, media.project_id) AS project_id,
+                              message.text AS source_text
+                       FROM media_files media
+                       JOIN telegram_messages message ON message.id = media.telegram_message_id
+                       LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
+                       LEFT JOIN LATERAL (
+                           SELECT candidate.receipt_date, candidate.payable_total, candidate.currency,
+                                  candidate.payment_mark
+                           FROM receipt_extractions candidate
+                           WHERE candidate.media_file_id = media.id ORDER BY candidate.created_at DESC LIMIT 1
+                       ) extraction ON true
+                       LEFT JOIN processing_jobs job ON job.media_file_id = media.id AND job.job_type = 'extract_receipt'
+                       WHERE COALESCE(review.project_id, media.project_id) = :project_id
+                       UNION ALL
+                       SELECT NULL::BIGINT AS media_id, receipt.id AS text_receipt_id,
+                              receipt.id AS sort_id, 'text'::TEXT AS source_type,
+                              message.message_id, message.sent_at, receipt.receipt_date,
+                              receipt.payable_total, receipt.currency, receipt.status,
+                              receipt.payment_mark, 'none'::TEXT AS download_state,
+                              'completed'::TEXT AS job_status, receipt.project_id, message.text AS source_text
+                       FROM text_receipts receipt
+                       JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
+                       WHERE receipt.project_id = :project_id
+                   ) receipts
+                   ORDER BY sent_at DESC, sort_id DESC LIMIT :limit OFFSET :offset"""
+            ),
+            {"project_id": project_id, "limit": max(1, min(limit, 501)), "offset": max(0, offset)},
+        ).mappings().all()
+    return [
+        {"media_id": int(row["media_id"]) if row["media_id"] is not None else None,
+         "text_receipt_id": int(row["text_receipt_id"]) if row["text_receipt_id"] is not None else None,
+         "source_type": row["source_type"], "source_text": row["source_text"],
+         "message_id": int(row["message_id"]),
+         "sent_at": row["sent_at"].isoformat(),
+         "receipt_date": row["receipt_date"].isoformat() if row["receipt_date"] else None,
+         "payable_total": str(row["payable_total"]) if row["payable_total"] is not None else None,
+         "currency": row["currency"].strip() if row["currency"] else None,
+         "status": row["status"], "payment_mark": row["payment_mark"],
+         "download_state": row["download_state"], "extraction_status": row["job_status"] or row["download_state"]}
+        for row in rows
+    ]
+
+
+def create_project(value: str) -> dict[str, Any]:
+    name, normalized = _validated_name(value)
+    with engine.begin() as connection:
+        connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:label, 0))"), {"label": normalized})
+        _assert_label_available(connection, normalized)
+        row = connection.execute(
+            text("INSERT INTO projects (name, normalized_name) VALUES (:name, :normalized) RETURNING id, name"),
+            {"name": name, "normalized": normalized},
+        ).mappings().one()
+    return {"id": int(row["id"]), "name": row["name"]}
+
+
+def rename_project(project_id: int, value: str) -> dict[str, Any]:
+    name, normalized = _validated_name(value)
+    with engine.begin() as connection:
+        connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:label, 0))"), {"label": normalized})
+        _assert_label_available(connection, normalized, exclude_project_id=project_id)
+        row = connection.execute(
+            text("UPDATE projects SET name = :name, normalized_name = :normalized, updated_at = now() WHERE id = :id RETURNING id, name"),
+            {"id": project_id, "name": name, "normalized": normalized},
+        ).mappings().first()
+        if not row:
+            raise ProjectStoreError("project_not_found", 404)
+    return {"id": int(row["id"]), "name": row["name"]}
+
+
+def set_project_archived(project_id: int, is_archived: bool) -> dict[str, Any]:
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("""UPDATE projects SET is_archived = :is_archived,
+                       archived_at = CASE WHEN :is_archived THEN COALESCE(archived_at, now()) ELSE NULL END,
+                       updated_at = now() WHERE id = :id
+                   RETURNING id, name, is_archived"""),
+            {"id": project_id, "is_archived": is_archived},
+        ).mappings().first()
+        if not row:
+            raise ProjectStoreError("project_not_found", 404)
+    return {"id": int(row["id"]), "name": row["name"], "is_archived": bool(row["is_archived"])}
+
+
+def list_unassigned_media(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                """SELECT f.id AS media_id, f.mime_type, f.size_bytes, f.download_state,
+                          m.message_id, m.sent_at, m.text, a.id AS album_id,
+                          a.telegram_grouped_id AS grouped_id,
+                          a.label_candidate, a.association_status, a.label_evidence
+                   FROM media_files f JOIN telegram_messages m ON m.id = f.telegram_message_id
+                   LEFT JOIN telegram_albums a ON a.id = m.album_id
+                   WHERE f.project_id IS NULL
+                   ORDER BY m.sent_at DESC, f.id DESC LIMIT :limit OFFSET :offset"""
+            ),
+            {"limit": max(1, min(limit, 501)), "offset": max(0, offset)},
+        ).mappings().all()
+    return [
+        {"media_id": int(row["media_id"]), "mime_type": row["mime_type"], "size_bytes": row["size_bytes"],
+         "download_state": row["download_state"], "message_id": int(row["message_id"]),
+         "sent_at": row["sent_at"].isoformat(), "text": row["text"], "album_id": row["album_id"],
+         "grouped_id": row["grouped_id"], "label_candidate": row["label_candidate"],
+         "association_status": row["association_status"], "label_evidence": row["label_evidence"] or []}
+        for row in rows
+    ]
+
+
+def list_unassigned_text_messages(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                """SELECT message.id AS message_row_id, message.message_id, message.sent_at, message.text,
+                          analysis.state AS analysis_state, analysis.classification,
+                          analysis.confidence, analysis.amount_candidate, analysis.project_label,
+                          analysis.evidence_text, analysis.error_code
+                   FROM telegram_messages message
+                   LEFT JOIN text_message_analyses analysis ON analysis.telegram_message_row_id = message.id
+                   WHERE message.connection_id = 1 AND message.triage_status = 'pending'
+                     AND message.album_id IS NULL AND message.text IS NOT NULL AND btrim(message.text) <> ''
+                     AND NOT EXISTS (SELECT 1 FROM media_files media
+                                     WHERE media.telegram_message_id = message.id)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM telegram_albums album
+                         WHERE album.connection_id = message.connection_id
+                           AND album.chat_id = message.chat_id
+                           AND album.label_evidence @> jsonb_build_array(
+                               jsonb_build_object('message_id', message.message_id)
+                           )
+                     )
+                   ORDER BY message.sent_at DESC, message.id DESC
+                   LIMIT :limit OFFSET :offset"""
+            ),
+            {"limit": max(1, min(limit, 501)), "offset": max(0, offset)},
+        ).mappings().all()
+    return [
+        {"message_row_id": int(row["message_row_id"]), "message_id": int(row["message_id"]),
+         "sent_at": row["sent_at"].isoformat(), "text": row["text"],
+         "analysis_state": row["analysis_state"], "classification": row["classification"],
+         "confidence": row["confidence"],
+         "suggested_amount": str(row["amount_candidate"]) if row["amount_candidate"] is not None else None,
+         "suggested_project": row["project_label"], "analysis_evidence": row["evidence_text"],
+         "analysis_error_code": row["error_code"]}
+        for row in rows
+    ]
+
+
+def assign_text_message_to_project(
+    message_row_id: int, project_id: int, payable_total: Decimal, receipt_date=None
+) -> dict[str, Any]:
+    amount = Decimal(str(payable_total))
+    if not amount.is_finite() or amount < 0:
+        raise ProjectStoreError("invalid_receipt_amount", 422)
+    with engine.begin() as connection:
+        project = connection.execute(
+            text("SELECT is_archived FROM projects WHERE id = :id"), {"id": project_id}
+        ).first()
+        if not project:
+            raise ProjectStoreError("project_not_found", 404)
+        if project[0]:
+            raise ProjectStoreError("project_archived", 409)
+        message = connection.execute(
+            text("""SELECT sent_at FROM telegram_messages
+                   WHERE id = :id AND connection_id = 1 AND triage_status = 'pending'
+                     AND album_id IS NULL AND text IS NOT NULL AND btrim(text) <> ''
+                     AND NOT EXISTS (SELECT 1 FROM media_files WHERE telegram_message_id = telegram_messages.id)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM telegram_albums album
+                         WHERE album.connection_id = telegram_messages.connection_id
+                           AND album.chat_id = telegram_messages.chat_id
+                           AND album.label_evidence @> jsonb_build_array(
+                               jsonb_build_object('message_id', telegram_messages.message_id)
+                           )
+                     )
+                   FOR UPDATE"""),
+            {"id": message_row_id},
+        ).first()
+        if not message:
+            raise ProjectStoreError("text_message_not_found", 404)
+        row = connection.execute(
+            text("""INSERT INTO text_receipts
+                       (telegram_message_row_id, project_id, payable_total, currency, receipt_date,
+                        status, payment_mark)
+                   VALUES (:message_id, :project_id, :amount, 'UAH', :receipt_date, 'confirmed', 'paid')
+                   RETURNING id"""),
+            {"message_id": message_row_id, "project_id": project_id, "amount": amount,
+             "receipt_date": receipt_date or message[0].date()},
+        ).mappings().one()
+        connection.execute(
+            text("UPDATE telegram_messages SET triage_status = 'added_as_receipt', updated_at = now() WHERE id = :id"),
+            {"id": message_row_id},
+        )
+    return {"id": int(row["id"]), "project_id": project_id, "payable_total": str(amount), "currency": "UAH"}
+
+
+def reassign_text_receipt_project(text_receipt_id: int, project_id: int) -> dict[str, Any]:
+    with engine.begin() as connection:
+        project = connection.execute(
+            text("SELECT is_archived FROM projects WHERE id = :id"), {"id": project_id}
+        ).first()
+        if not project:
+            raise ProjectStoreError("project_not_found", 404)
+        if project[0]:
+            raise ProjectStoreError("project_archived", 409)
+        row = connection.execute(
+            text("""UPDATE text_receipts SET project_id = :project_id, updated_at = now()
+                   WHERE id = :id RETURNING id, project_id"""),
+            {"id": text_receipt_id, "project_id": project_id},
+        ).mappings().first()
+        if not row:
+            raise ProjectStoreError("text_receipt_not_found", 404)
+    return {"id": int(row["id"]), "project_id": int(row["project_id"])}
+
+
+def ignore_text_message(message_row_id: int) -> None:
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("""UPDATE telegram_messages SET triage_status = 'ignored', updated_at = now()
+                   WHERE id = :id AND connection_id = 1 AND triage_status = 'pending'
+                     AND album_id IS NULL AND text IS NOT NULL AND btrim(text) <> ''
+                     AND NOT EXISTS (
+                         SELECT 1 FROM telegram_albums album
+                         WHERE album.connection_id = telegram_messages.connection_id
+                           AND album.chat_id = telegram_messages.chat_id
+                           AND album.label_evidence @> jsonb_build_array(
+                               jsonb_build_object('message_id', telegram_messages.message_id)
+                           )
+                     )
+                   RETURNING id"""),
+            {"id": message_row_id},
+        ).first()
+        if not row:
+            raise ProjectStoreError("text_message_not_found", 404)
+
+
+def delete_unassigned_text_message(message_row_id: int) -> None:
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("""DELETE FROM telegram_messages message
+                   WHERE message.id = :id AND message.connection_id = 1 AND message.triage_status = 'pending'
+                     AND message.album_id IS NULL AND message.text IS NOT NULL AND btrim(message.text) <> ''
+                     AND NOT EXISTS (SELECT 1 FROM media_files media WHERE media.telegram_message_id = message.id)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM telegram_albums album
+                         WHERE album.connection_id = message.connection_id AND album.chat_id = message.chat_id
+                           AND album.label_evidence @> jsonb_build_array(
+                               jsonb_build_object('message_id', message.message_id)
+                           )
+                     )
+                   RETURNING message.id"""),
+            {"id": message_row_id},
+        ).first()
+        if not row:
+            raise ProjectStoreError("text_message_not_found", 404)
+
+
+def assign_media_project(media_id: int, project_id: int | None) -> None:
+    with engine.begin() as connection:
+        if project_id is not None:
+            project = connection.execute(text("SELECT is_archived FROM projects WHERE id = :id"), {"id": project_id}).first()
+            if not project:
+                raise ProjectStoreError("project_not_found", 404)
+            if project[0]:
+                raise ProjectStoreError("project_archived", 409)
+        row = connection.execute(
+            text("UPDATE media_files SET project_id = :project_id, project_assignment_source = :source, updated_at = now() WHERE id = :id RETURNING id"),
+            {"id": media_id, "project_id": project_id, "source": "reviewer" if project_id is not None else None},
+        ).first()
+        if not row:
+            raise ProjectStoreError("receipt_not_found", 404)
+
+
+def _assert_label_available(connection, normalized: str, exclude_project_id: int | None = None) -> None:
+    row = connection.execute(
+        text(
+            "SELECT 1 FROM projects WHERE normalized_name = :normalized AND (:exclude_id IS NULL OR id <> :exclude_id) LIMIT 1"
+        ),
+        {"normalized": normalized, "exclude_id": exclude_project_id},
+    ).first()
+    if row:
+        raise ProjectStoreError("project_name_collision", 409)

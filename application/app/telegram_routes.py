@@ -1,0 +1,132 @@
+"""Authenticated Settings endpoints for Telegram user-account connection."""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
+
+from app import telegram_service
+
+router = APIRouter(prefix="/api/v1/settings/telegram", tags=["Telegram settings"])
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class StartLoginRequest(StrictModel):
+    api_id: int = Field(gt=0, le=2_147_483_647)
+    api_hash: SecretStr = Field(min_length=20, max_length=128)
+    phone_number: str = Field(min_length=5, max_length=40)
+
+
+class VerifyLoginRequest(StrictModel):
+    challenge_id: UUID
+    code: SecretStr | None = Field(default=None, max_length=32)
+    two_factor_password: SecretStr | None = Field(default=None, max_length=128)
+
+
+class SelectSourceRequest(StrictModel):
+    chat_id: str = Field(min_length=1, max_length=80)
+    confirm_change: bool = False
+
+
+class PollingRequest(StrictModel):
+    enabled: bool
+    interval_minutes: int = Field(default=60, ge=5, le=1440)
+
+
+@router.get("/status")
+async def get_status() -> Any:
+    try:
+        return {"schema_version": "1", **await telegram_service.status()}
+    except Exception as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"code": "storage_unavailable", "message": "Settings are unavailable."},
+        )
+
+
+@router.post("/start")
+async def start_login(body: StartLoginRequest, request: Request) -> dict[str, object]:
+    identity = request.state.access_identity
+    try:
+        challenge_id, phone_hint = await telegram_service.start_login(
+            body.api_id,
+            body.api_hash.get_secret_value(),
+            body.phone_number,
+            identity.subject,
+            identity.email,
+        )
+        return {
+            "schema_version": "1",
+            "challenge_id": str(challenge_id),
+            "phone_hint": phone_hint,
+            "status": "code_required",
+        }
+    except telegram_service.TelegramFlowError as exc:
+        _raise_flow_error(exc)
+
+
+@router.post("/verify")
+async def verify_login(body: VerifyLoginRequest, request: Request) -> dict[str, object]:
+    identity = request.state.access_identity
+    try:
+        result = await telegram_service.verify_login(
+            body.challenge_id,
+            identity.subject,
+            body.code.get_secret_value() if body.code else None,
+            body.two_factor_password.get_secret_value() if body.two_factor_password else None,
+        )
+        return {"schema_version": "1", **result}
+    except telegram_service.TelegramFlowError as exc:
+        _raise_flow_error(exc)
+
+
+@router.get("/dialogs")
+async def list_dialogs() -> dict[str, object]:
+    try:
+        return {"schema_version": "1", "dialogs": await telegram_service.list_dialogs()}
+    except telegram_service.TelegramFlowError as exc:
+        _raise_flow_error(exc)
+
+
+@router.put("/source")
+async def select_source(body: SelectSourceRequest) -> dict[str, object]:
+    try:
+        source = await telegram_service.select_source(body.chat_id, body.confirm_change)
+        return {"schema_version": "1", "selected_source": source}
+    except telegram_service.TelegramFlowError as exc:
+        _raise_flow_error(exc)
+
+
+@router.post("/test")
+async def test_source() -> dict[str, object]:
+    try:
+        return {"schema_version": "1", **await telegram_service.test_source()}
+    except telegram_service.TelegramFlowError as exc:
+        _raise_flow_error(exc)
+
+
+@router.put("/polling")
+async def set_polling(body: PollingRequest) -> dict[str, object]:
+    try:
+        return {
+            "schema_version": "1",
+            **await telegram_service.set_polling(body.enabled, body.interval_minutes),
+        }
+    except telegram_service.TelegramFlowError as exc:
+        _raise_flow_error(exc)
+
+
+@router.delete("/connection")
+async def disconnect() -> dict[str, str]:
+    await telegram_service.disconnect()
+    return {"schema_version": "1", "status": "disconnected"}
+
+
+def _raise_flow_error(error: telegram_service.TelegramFlowError) -> None:
+    raise error
