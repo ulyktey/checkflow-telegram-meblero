@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 import logging
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from telethon import TelegramClient, errors, types
 from telethon.sessions import StringSession
+from telethon.tl import functions
 from shared.secret_box import decrypt_secret, encrypt_secret
 from shared.telegram_store import (
     challenge_is_expired,
@@ -23,6 +25,7 @@ from shared.telegram_store import (
     update_source_polling,
     remove_source,
     save_login_challenge,
+    update_challenge_code,
     update_challenge_state,
 )
 
@@ -54,7 +57,7 @@ def _dialog_type(entity: object) -> str:
     return "private"
 
 
-async def start_login(api_id: int, api_hash: str, phone: str, subject: str, email: str) -> tuple[UUID, str, str]:
+async def start_login(api_id: int, api_hash: str, phone: str, subject: str, email: str) -> tuple[UUID, str, str, str | None, int | None]:
     if api_id <= 0 or len(api_hash.strip()) < 20 or not phone.strip():
         raise TelegramFlowError("validation_error", "Enter a valid Telegram API ID, API hash, and phone number.")
     client = TelegramClient(StringSession(), api_id, api_hash.strip())
@@ -62,6 +65,8 @@ async def start_login(api_id: int, api_hash: str, phone: str, subject: str, emai
         await client.connect()
         sent_code = await client.send_code_request(phone.strip())
         delivery_method = _code_delivery_method(sent_code)
+        next_delivery_method = _code_delivery_method(getattr(sent_code, "next_type", None)) if getattr(sent_code, "next_type", None) else None
+        resend_after_seconds = (getattr(sent_code, "timeout", None) or 0) if next_delivery_method else None
         # Uvicorn does not enable INFO for this application logger by default.
         # Keep this safe delivery hint visible in Docker logs without exposing secrets.
         logger.warning("Telegram login code requested (delivery_method=%s)", delivery_method)
@@ -78,8 +83,10 @@ async def start_login(api_id: int, api_hash: str, phone: str, subject: str, emai
             encrypt_secret(sent_code.phone_code_hash),
             encrypt_secret(phone.strip()),
             _mask_phone(phone),
+            next_delivery_method,
+            resend_after_seconds,
         )
-        return challenge_id, _mask_phone(phone), delivery_method
+        return challenge_id, _mask_phone(phone), delivery_method, next_delivery_method, resend_after_seconds
     except errors.PhoneNumberInvalidError as exc:
         raise TelegramFlowError("invalid_phone", "Telegram did not accept this phone number.") from exc
     except errors.FloodWaitError as exc:
@@ -109,7 +116,72 @@ def _code_delivery_method(sent_code: object) -> str:
         "SentCodeTypeFirebaseSms": "sms",
         "SentCodeTypeSmsWord": "sms",
         "SentCodeTypeSmsPhrase": "sms",
+        "CodeTypeSms": "sms",
+        "CodeTypeCall": "call",
+        "CodeTypeFlashCall": "flash_call",
+        "CodeTypeMissedCall": "missed_call",
+        "CodeTypeFragmentSms": "fragment_sms",
+        "CodeTypeFirebaseSms": "sms",
+        "CodeTypeSmsWord": "sms",
+        "CodeTypeSmsPhrase": "sms",
     }.get(type_name, "other")
+
+
+async def resend_login_code(challenge_id: UUID, subject: str) -> tuple[str, str | None, int | None]:
+    challenge = await _store(get_login_challenge, challenge_id, subject)
+    if not challenge:
+        raise TelegramFlowError("challenge_not_found", "Login challenge was not found.", 404)
+    if challenge_is_expired(challenge["expires_at"]):
+        await _store(delete_login_challenge, challenge_id)
+        raise TelegramFlowError("challenge_expired", "Login challenge expired. Start again.", 410)
+    if challenge["state"] != "code_required":
+        raise TelegramFlowError("resend_unavailable", "A login code cannot be resent at this step.", 409)
+    if not challenge.get("next_delivery_method") or not challenge.get("resend_at"):
+        raise TelegramFlowError("resend_unavailable", "Telegram has not provided another delivery method.", 409)
+    resend_at = challenge["resend_at"]
+    if resend_at.tzinfo is None:
+        resend_at = resend_at.replace(tzinfo=timezone.utc)
+    seconds_left = max(0, int((resend_at - datetime.now(timezone.utc)).total_seconds()))
+    if seconds_left:
+        raise TelegramFlowError("resend_too_early", f"Wait {seconds_left} seconds before requesting another code.", 429)
+
+    api_id = int(decrypt_secret(challenge["api_id_encrypted"]))
+    api_hash = decrypt_secret(challenge["api_hash_encrypted"])
+    session = decrypt_secret(challenge["session_encrypted"])
+    phone = decrypt_secret(challenge["phone_encrypted"])
+    phone_code_hash = decrypt_secret(challenge["phone_code_hash_encrypted"])
+    client = TelegramClient(StringSession(session), api_id, api_hash)
+    try:
+        await client.connect()
+        sent_code = await client(functions.auth.ResendCodeRequest(phone, phone_code_hash))
+        if not getattr(sent_code, "phone_code_hash", None):
+            raise TelegramFlowError("resend_unavailable", "Telegram did not provide a new login code.", 409)
+        delivery_method = _code_delivery_method(getattr(sent_code, "type", None))
+        next_type = getattr(sent_code, "next_type", None)
+        next_delivery_method = _code_delivery_method(next_type) if next_type else None
+        resend_after_seconds = (getattr(sent_code, "timeout", None) or 0) if next_delivery_method else None
+        await _store(
+            update_challenge_code,
+            challenge_id,
+            encrypt_secret(sent_code.phone_code_hash),
+            next_delivery_method,
+            resend_after_seconds,
+            encrypt_secret(client.session.save()),
+        )
+        logger.warning("Telegram login code resent (delivery_method=%s)", delivery_method)
+        return delivery_method, next_delivery_method, resend_after_seconds
+    except errors.PhoneCodeExpiredError as exc:
+        await _store(delete_login_challenge, challenge_id)
+        raise TelegramFlowError("challenge_expired", "Login challenge expired. Start again.", 410) from exc
+    except errors.FloodWaitError as exc:
+        raise TelegramFlowError("telegram_rate_limited", "Telegram asked us to wait before trying again.", 429) from exc
+    except TelegramFlowError:
+        raise
+    except Exception as exc:
+        logger.warning("Telegram login resend failed (exception_type=%s)", type(exc).__name__)
+        raise TelegramFlowError("telegram_unavailable", "Could not resend Telegram login code.", 503) from exc
+    finally:
+        await _close_client(client)
 
 
 async def verify_login(

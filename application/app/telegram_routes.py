@@ -29,6 +29,10 @@ class VerifyLoginRequest(StrictModel):
     two_factor_password: SecretStr | None = Field(default=None, max_length=128)
 
 
+class ResendLoginCodeRequest(StrictModel):
+    challenge_id: UUID
+
+
 class SelectSourceRequest(StrictModel):
     chat_id: str = Field(min_length=1, max_length=80)
 
@@ -53,7 +57,7 @@ async def get_status() -> Any:
 async def start_login(body: StartLoginRequest, request: Request) -> dict[str, object]:
     identity = request.state.access_identity
     try:
-        challenge_id, phone_hint, delivery_method = await telegram_service.start_login(
+        challenge_id, phone_hint, delivery_method, next_delivery_method, resend_after_seconds = await telegram_service.start_login(
             body.api_id,
             body.api_hash.get_secret_value(),
             body.phone_number,
@@ -65,6 +69,27 @@ async def start_login(body: StartLoginRequest, request: Request) -> dict[str, ob
             "challenge_id": str(challenge_id),
             "phone_hint": phone_hint,
             "delivery_method": delivery_method,
+            "next_delivery_method": next_delivery_method,
+            "resend_after_seconds": resend_after_seconds,
+            "status": "code_required",
+        }
+    except telegram_service.TelegramFlowError as exc:
+        _raise_flow_error(exc)
+
+
+@router.post("/resend")
+async def resend_login_code(body: ResendLoginCodeRequest, request: Request) -> dict[str, object]:
+    identity = request.state.access_identity
+    try:
+        delivery_method, next_delivery_method, resend_after_seconds = await telegram_service.resend_login_code(
+            body.challenge_id,
+            identity.subject,
+        )
+        return {
+            "schema_version": "1",
+            "delivery_method": delivery_method,
+            "next_delivery_method": next_delivery_method,
+            "resend_after_seconds": resend_after_seconds,
             "status": "code_required",
         }
     except telegram_service.TelegramFlowError as exc:

@@ -117,6 +117,7 @@ const errorMessages: Record<string, string> = {
   poll_in_progress: "Перевірка джерела вже виконується або очікує в черзі.",
   source_change_confirmation_required: "Підтвердіть зміну джерела.", dialog_not_accessible: "Обліковий запис Telegram не має доступу до цього чату.",
   invalid_phone: "Telegram не прийняв цей номер телефону.", telegram_rate_limited: "Telegram просить зачекати перед наступною спробою.",
+  resend_unavailable: "Telegram поки не надав іншого способу доставки коду.", resend_too_early: "Зачекайте вказаний час, перш ніж запитувати код повторно.",
   telegram_unavailable: "Не вдалося зв’язатися з Telegram. Спробуйте пізніше.", challenge_not_found: "Запит на вхід не знайдено. Почніть знову.",
   challenge_expired: "Час запиту на вхід минув. Почніть знову.", too_many_attempts: "Забагато спроб. Почніть вхід у Telegram знову.",
   code_required: "Введіть код входу з Telegram.", invalid_code: "Неправильний код входу Telegram.",
@@ -238,6 +239,8 @@ function App() {
   const [phone, setPhone] = React.useState("");
   const [challengeId, setChallengeId] = React.useState("");
   const [phoneHint, setPhoneHint] = React.useState("");
+  const [resendSeconds, setResendSeconds] = React.useState(0);
+  const [nextDeliveryMethod, setNextDeliveryMethod] = React.useState<string | null>(null);
   const [code, setCode] = React.useState("");
   const [twoFactorPassword, setTwoFactorPassword] = React.useState("");
   const [needsTwoFactor, setNeedsTwoFactor] = React.useState(false);
@@ -246,6 +249,12 @@ function App() {
   const [busy, setBusy] = React.useState(false);
   const pollSuccessMarker = pollStatus?.sources.filter((source) => source.last_successful_poll_at).map((source) => `${source.id}:${source.last_successful_poll_at}`).join("|") ?? "";
   const pollBusy = pollStatus?.sources.some((source) => source.poll_status === "queued" || source.poll_status === "running") ?? false;
+
+  React.useEffect(() => {
+    if (resendSeconds <= 0) return;
+    const timer = window.setTimeout(() => setResendSeconds((seconds) => Math.max(0, seconds - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendSeconds]);
 
   const refreshStatus = React.useCallback(async () => {
     const result = await api<TelegramStatus>("/api/v1/settings/telegram/status");
@@ -400,6 +409,8 @@ function App() {
       const errorCode = reason instanceof Error ? (reason as Error & { code?: string }).code : undefined;
       if (["challenge_expired", "too_many_attempts"].includes(errorCode ?? "")) {
         setChallengeId("");
+        setNextDeliveryMethod(null);
+        setResendSeconds(0);
         setNeedsTwoFactor(false);
         setCode("");
         setTwoFactorPassword("");
@@ -415,13 +426,15 @@ function App() {
   function beginLogin(event: React.FormEvent) {
     event.preventDefault();
     void act(async () => {
-      const result = await api<{ challenge_id: string; phone_hint: string; delivery_method: string }>(
+      const result = await api<{ challenge_id: string; phone_hint: string; delivery_method: string; next_delivery_method: string | null; resend_after_seconds: number | null }>(
         "/api/v1/settings/telegram/start",
         { method: "POST", body: JSON.stringify({ api_id: Number(apiId), api_hash: apiHash, phone_number: phone }) },
         csrfToken,
       );
       setChallengeId(result.challenge_id);
       setPhoneHint(result.phone_hint);
+      setNextDeliveryMethod(result.next_delivery_method);
+      setResendSeconds(result.resend_after_seconds ?? 0);
       const deliveryInstructions: Record<string, string> = {
         telegram_app: "Перевірте службове повідомлення від Telegram на іншому пристрої, де відкрито цей акаунт.",
         sms: `Перевірте SMS на номері ${result.phone_hint}.`,
@@ -432,7 +445,31 @@ function App() {
         email_setup_required: "Telegram просить спершу налаштувати пошту для входу.",
         fragment_sms: "Telegram спрямував код через Fragment.",
       };
+      const deliveryLabels: Record<string, string> = {
+        telegram_app: "повідомленням у Telegram",
+        sms: "SMS",
+        call: "дзвінком",
+        flash_call: "коротким дзвінком",
+        missed_call: "пропущеним дзвінком",
+        email: "електронною поштою",
+        fragment_sms: "через Fragment",
+      };
       setMessage(deliveryInstructions[result.delivery_method] ?? `Telegram прийняв запит для номера ${result.phone_hint}, але спосіб доставки не визначено.`);
+      if (result.next_delivery_method) setMessage((current) => `${current} Якщо код не надійде, через ${result.resend_after_seconds ?? 0} с можна запросити його ${deliveryLabels[result.next_delivery_method] ?? "іншим способом"}.`);
+      else setMessage((current) => `${current} Telegram поки не надав альтернативного способу доставки.`);
+    });
+  }
+
+  function resendLoginCode() {
+    void act(async () => {
+      const result = await api<{ delivery_method: string; next_delivery_method: string | null; resend_after_seconds: number | null }>(
+        "/api/v1/settings/telegram/resend",
+        { method: "POST", body: JSON.stringify({ challenge_id: challengeId }) },
+        csrfToken,
+      );
+      setNextDeliveryMethod(result.next_delivery_method);
+      setResendSeconds(result.resend_after_seconds ?? 0);
+      setMessage(`Telegram повторно надіслав код: ${result.delivery_method === "sms" ? "SMS" : result.delivery_method === "call" ? "дзвінок" : result.delivery_method === "telegram_app" ? "повідомленням у Telegram" : "інший спосіб"}.`);
     });
   }
 
@@ -455,6 +492,8 @@ function App() {
         return;
       }
       setChallengeId("");
+      setNextDeliveryMethod(null);
+      setResendSeconds(0);
       setApiHash("");
       setTwoFactorPassword("");
       setNeedsTwoFactor(false);
@@ -774,7 +813,8 @@ function App() {
               <p className="helper">Введіть код, надісланий на номер {phoneHint}. Код можна використати один раз, він не зберігається.</p>
               {!needsTwoFactor ? <label>Код входу в Telegram<input autoComplete="one-time-code" inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value)} required /></label> : <label>Пароль двоетапної перевірки<input type="password" autoComplete="current-password" value={twoFactorPassword} onChange={(e) => setTwoFactorPassword(e.target.value)} required /></label>}
               <button className="button button-primary" disabled={busy}>{busy ? "Перевірка…" : needsTwoFactor ? "Підтвердити пароль" : "Підтвердити код"}</button>
-              <button className="button button-secondary" type="button" onClick={() => { setChallengeId(""); setNeedsTwoFactor(false); setCode(""); setTwoFactorPassword(""); }}>Почати спочатку</button>
+              {!needsTwoFactor && nextDeliveryMethod && <button className="button button-secondary" type="button" onClick={resendLoginCode} disabled={busy || resendSeconds > 0}>{resendSeconds > 0 ? `Повторний код через ${resendSeconds} с` : "Надіслати код іншим способом"}</button>}
+              <button className="button button-secondary" type="button" onClick={() => { setChallengeId(""); setNextDeliveryMethod(null); setResendSeconds(0); setNeedsTwoFactor(false); setCode(""); setTwoFactorPassword(""); }}>Почати спочатку</button>
             </form>
           ) : (
             <form onSubmit={beginLogin} className="form-stack">

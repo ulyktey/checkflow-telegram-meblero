@@ -20,6 +20,8 @@ def save_login_challenge(
     phone_code_hash: bytes,
     phone: bytes,
     phone_hint: str,
+    next_delivery_method: str | None,
+    resend_after_seconds: int | None,
 ) -> None:
     with engine.begin() as connection:
         connection.execute(
@@ -27,9 +29,13 @@ def save_login_challenge(
                 """INSERT INTO telegram_login_challenges
                    (id, created_by_subject, created_by_email, api_id_encrypted,
                     api_hash_encrypted, session_encrypted, phone_code_hash_encrypted,
-                    phone_encrypted, phone_hint, state, expires_at)
+                    phone_encrypted, phone_hint, next_delivery_method, resend_at,
+                    state, expires_at)
                    VALUES (:id, :subject, :email, :api_id, :api_hash, :session,
-                           :phone_code_hash, :phone, :phone_hint, 'code_required', :expires_at)"""
+                           :phone_code_hash, :phone, :phone_hint, :next_delivery_method,
+                           CASE WHEN :resend_after_seconds IS NULL THEN NULL
+                                ELSE now() + (:resend_after_seconds * interval '1 second') END,
+                           'code_required', :expires_at)"""
             ),
             {
                 "id": str(challenge_id),
@@ -41,6 +47,8 @@ def save_login_challenge(
                 "phone_code_hash": phone_code_hash,
                 "phone": phone,
                 "phone_hint": phone_hint,
+                "next_delivery_method": next_delivery_method,
+                "resend_after_seconds": resend_after_seconds,
                 "expires_at": datetime.now(timezone.utc) + timedelta(minutes=10),
             },
         )
@@ -60,13 +68,42 @@ def get_login_challenge(challenge_id: UUID, subject: str) -> dict | None:
             text(
                 """SELECT id, created_by_subject, created_by_email, api_id_encrypted,
                           api_hash_encrypted, session_encrypted, phone_code_hash_encrypted,
-                          phone_encrypted, phone_hint, state, attempts, expires_at
+                          phone_encrypted, phone_hint, next_delivery_method, resend_at,
+                          state, attempts, expires_at
                    FROM telegram_login_challenges
                    WHERE id = :id AND created_by_subject = :subject"""
             ),
             {"id": str(challenge_id), "subject": subject},
         ).mappings().first()
     return dict(row) if row else None
+
+
+def update_challenge_code(
+    challenge_id: UUID,
+    phone_code_hash: bytes,
+    next_delivery_method: str | None,
+    resend_after_seconds: int | None,
+    session: bytes,
+) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """UPDATE telegram_login_challenges
+                   SET phone_code_hash_encrypted = :phone_code_hash,
+                       next_delivery_method = :next_delivery_method,
+                       resend_at = CASE WHEN :resend_after_seconds IS NULL THEN NULL
+                                        ELSE now() + (:resend_after_seconds * interval '1 second') END,
+                       session_encrypted = :session
+                   WHERE id = :id"""
+            ),
+            {
+                "id": str(challenge_id),
+                "phone_code_hash": phone_code_hash,
+                "next_delivery_method": next_delivery_method,
+                "resend_after_seconds": resend_after_seconds,
+                "session": session,
+            },
+        )
 
 
 def update_challenge_state(
