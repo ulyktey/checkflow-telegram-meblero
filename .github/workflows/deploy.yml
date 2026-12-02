@@ -98,16 +98,19 @@ jobs:
           printf '%s' "$GHCR_PULL_TOKEN" | ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
             "docker login ghcr.io --username '$GHCR_USERNAME' --password-stdin"
 
-      - name: Copy deploy script
+      - name: Copy deployment files and migrations
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST || secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER || secrets.DEPLOY_USER }}
         run: |
+          remote_tmp="/tmp/checkflow-deploy-${GITHUB_SHA}"
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "mkdir -p '$remote_tmp'"
           scp -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes \
             scripts/deploy-vps.sh compose.yaml \
-            "$DEPLOY_USER@$DEPLOY_HOST:/tmp/"
-          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            "mv /tmp/deploy-vps.sh /tmp/deploy-vps-${GITHUB_SHA}.sh && mv /tmp/compose.yaml /tmp/compose-${GITHUB_SHA}.yaml"
+            "$DEPLOY_USER@$DEPLOY_HOST:$remote_tmp/"
+          scp -r -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes \
+            migrations "$DEPLOY_USER@$DEPLOY_HOST:$remote_tmp/"
 
       - name: Deploy on VPS
         env:
@@ -116,8 +119,9 @@ jobs:
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH || secrets.DEPLOY_PATH }}
         run: |
           test -n "$DEPLOY_PATH"
+          remote_tmp="/tmp/checkflow-deploy-${GITHUB_SHA}"
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-            "bash /tmp/deploy-vps-${GITHUB_SHA}.sh '$DEPLOY_PATH' '$GITHUB_SHA' '/tmp/compose-${GITHUB_SHA}.yaml'; result=\$?; rm -f /tmp/deploy-vps-${GITHUB_SHA}.sh /tmp/compose-${GITHUB_SHA}.yaml; exit \$result"
+            "bash '$remote_tmp/deploy-vps.sh' '$DEPLOY_PATH' '$GITHUB_SHA' '$remote_tmp/compose.yaml' '$remote_tmp/migrations'; result=\$?; rm -rf '$remote_tmp'; exit \$result"
 
       - name: Remove GHCR credentials from VPS
         if: always()

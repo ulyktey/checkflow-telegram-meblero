@@ -21,7 +21,7 @@ This setup does not use Cloudflare Tunnel. DNS for `admin.meblero.com.ua` should
 
 ## GitHub Actions deployment
 
-`.github/workflows/deploy.yml` runs for each push to `main` and on manual dispatch. It builds and pushes immutable commit-tagged app, worker, and UI images to GHCR, then connects by SSH, pulls that exact commit, restarts Compose without building on the VPS, and checks health. A failed health check restores the last successfully deployed image tag when available. The deployment never removes Docker volumes.
+`.github/workflows/deploy.yml` runs for each push to `main` and on manual dispatch. It builds and pushes immutable commit-tagged app, worker, and UI images to GHCR, then connects by SSH, transfers the Compose file and numbered SQL migration scripts, starts PostgreSQL, applies any migrations not recorded in the database migration ledger, deploys the images without building on the VPS, and checks health. Each migration and its ledger entry are committed in one database transaction. A failed health check restores the last successfully deployed image tag when available. The deployment never removes Docker volumes.
 
 The VPS does not need a checkout of the application source. A typical persistent deployment directory is `/home/deploy/checkflow/` and contains:
 
@@ -46,34 +46,16 @@ In repository settings, open **Secrets and variables → Actions** and add these
 
 The workflow uses its own `GITHUB_TOKEN` to publish packages. Keep the packages private and grant the pull token only the access it needs. Repository-level Actions secrets work for private repositories without requiring paid deployment-environment features. Install Docker Engine and the Docker Compose plugin on the VPS before the first workflow run. The deploy user must be able to run `docker compose` without an interactive sudo prompt; do not give the GitHub runner a root password. Place the production `.env` in `DEPLOY_PATH` before deployment and set its `IMAGE_PREFIX` to `ghcr.io/ulyktey/checkflow-telegram-meblero`.
 
-Before the first workflow run, create `DEPLOY_PATH`, put the production `.env` there, and make sure the deploy user can write to it and run Docker Compose. Each workflow run transfers the current `compose.yaml` and deployment script to the VPS. Keep `DEPLOY_PATH` stable and ensure the deploy user can write `.deployed-image-tag` in it.
+Before the first workflow run, create `DEPLOY_PATH`, put the production `.env` there, and make sure the deploy user can write to it and run Docker Compose. Each workflow run transfers the current `compose.yaml`, migration scripts, and deployment script to a temporary directory on the VPS. Keep `DEPLOY_PATH` stable and ensure the deploy user can write `.deployed-image-tag` in it.
 
 ## First deployment and database migrations
 
 1. Set `POSTGRES_DB`, `POSTGRES_USER`, and a URL-safe `POSTGRES_PASSWORD` in `.env`. PostgreSQL runs as the private Compose service `db`, without a published port.
 2. Set `AUTH_MODE=cloudflare`, Cloudflare Access team domain, application audience, public origin, and `APP_ENCRYPTION_KEY`. Configure allowed reviewer emails in Cloudflare Access, not the app environment.
-3. Start PostgreSQL and copy the migration scripts from your repository checkout to the VPS. The SQL files have no migration ledger, so run this once only for the new database. From your Mac, while in the repository root, copy them with `scp -r migrations deploy@169.58.89.48:/home/deploy/checkflow/`. Then on the VPS:
+3. On the VPS, install Docker Engine and the Compose plugin. Create the deployment directory and its production `.env`. The first successful GitHub Actions deployment starts PostgreSQL and initializes the schema by applying the numbered SQL files from the repository; no database dump or files from a Mac are needed.
+4. Configure the Nginx and Cloudflare Access ingress described above. After the first healthy release, pushes to `main` deploy automatically.
 
-   ```sh
-   docker compose up -d db
-   for migration in migrations/*.sql; do
-     docker compose exec -T db psql -U receipt_inbox -d receipt_inbox -v ON_ERROR_STOP=1 < "$migration"
-   done
-   ```
-
-4. On the VPS, install Docker Engine and the Compose plugin. Create the deployment directory and its production `.env`; the GitHub workflow transfers `compose.yaml` and deploys the images:
-
-   ```sh
-   docker compose up --build -d
-   docker compose ps
-   docker compose logs --tail=100 app worker ui
-   ```
-
-5. Configure the Nginx and Cloudflare Access ingress described above. After the first healthy release, pushes to `main` deploy automatically.
-
-The SQL files are currently plain numbered scripts with no migration ledger or idempotency guarantee. Do not run the full migration loop against an existing database. For a new database, apply them once in numeric order. For an existing database, back it up and confirm which migrations have already been applied before adding any missing migration; record applied migration numbers outside this deployment workflow. A migration runner/ledger is a separate change needed before safe automatic schema migrations can be enabled.
-
-The app and worker use `restart: unless-stopped`. The UI waits for app readiness; the worker also waits for the app to verify database readiness. Restarting containers does not remove PostgreSQL records or the named media volume.
+For a manual local startup, apply the numbered SQL files from `migrations/` to the local PostgreSQL container before starting app services. For a deployed VPS database, let the GitHub Actions workflow apply migrations. Do not delete the `receipt_inbox_postgres` volume when deploying; it contains the application data.
 
 ## Health checks
 
