@@ -77,6 +77,8 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
+          test -n "$DEPLOY_SSH_KEY" || { echo "Missing Actions secret DEPLOY_SSH_KEY" >&2; exit 1; }
+          test -n "$DEPLOY_KNOWN_HOSTS" || { echo "Missing Actions secret DEPLOY_KNOWN_HOSTS" >&2; exit 1; }
           install -m 700 -d "$HOME/.ssh"
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"
           chmod 600 "$HOME/.ssh/deploy_key"
@@ -84,20 +86,22 @@ jobs:
 
       - name: Sign in to GHCR on VPS
         env:
-          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-          GHCR_USERNAME: ${{ vars.GHCR_USERNAME }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST || secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || secrets.DEPLOY_USER }}
+          GHCR_USERNAME: ${{ vars.GHCR_USERNAME || secrets.GHCR_USERNAME }}
           GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
         run: |
-          test -n "$DEPLOY_HOST" && test -n "$DEPLOY_USER"
-          test -n "$GHCR_USERNAME" && test -n "$GHCR_PULL_TOKEN"
+          test -n "$DEPLOY_HOST" || { echo "Missing Actions variable/secret DEPLOY_HOST" >&2; exit 1; }
+          test -n "$DEPLOY_USER" || { echo "Missing Actions variable/secret DEPLOY_USER" >&2; exit 1; }
+          test -n "$GHCR_USERNAME" || { echo "Missing Actions variable/secret GHCR_USERNAME" >&2; exit 1; }
+          test -n "$GHCR_PULL_TOKEN" || { echo "Missing Actions secret GHCR_PULL_TOKEN" >&2; exit 1; }
           printf '%s' "$GHCR_PULL_TOKEN" | ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
             "docker login ghcr.io --username '$GHCR_USERNAME' --password-stdin"
 
       - name: Copy deploy script
         env:
-          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST || secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || secrets.DEPLOY_USER }}
         run: |
           scp -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes \
             scripts/deploy-vps.sh compose.yaml \
@@ -107,9 +111,9 @@ jobs:
 
       - name: Deploy on VPS
         env:
-          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST || secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || secrets.DEPLOY_PATH }}
         run: |
           test -n "$DEPLOY_PATH"
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
@@ -118,8 +122,8 @@ jobs:
       - name: Remove GHCR credentials from VPS
         if: always()
         env:
-          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST || secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || secrets.DEPLOY_USER }}
         run: |
           if [[ -n "$DEPLOY_HOST" && -n "$DEPLOY_USER" ]]; then
             ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
