@@ -11,6 +11,6 @@ Telegram MTProto login challenge, optional 2FA, encrypted session/API credential
 - Verify dialog listing and source selection against private groups and channels.
 - Verify encrypted values in PostgreSQL and absence of secret values in responses/logs.
 - Verify source test, source-change confirmation, pause/resume, and disconnect in the browser.
-- Build and launch the three containers against configured Cloudflare Access and PostgreSQL.
+- Build and launch the three application containers and private PostgreSQL service against configured Cloudflare Access.
 
 Feature 2 is implemented but not marked complete until those checks are recorded.

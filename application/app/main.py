@@ -13,7 +13,6 @@ from starlette.concurrency import run_in_threadpool
 
 from app.access import (
     AccessDenied,
-    AccessForbidden,
     AccessIdentity,
     authenticate,
     csrf_is_valid,
@@ -81,12 +80,6 @@ async def reviewer_boundary(request: Request, call_next):
             status_code=401,
             content={"code": "unauthenticated", "message": "Valid reviewer access is required."},
         )
-    except AccessForbidden:
-        return JSONResponse(
-            status_code=403,
-            content={"code": "invalid_access_identity", "message": "Reviewer identity is not allowed."},
-        )
-
     request.state.access_identity = identity
     if request.method in MUTATING_METHODS and not csrf_is_valid(request):
         try:

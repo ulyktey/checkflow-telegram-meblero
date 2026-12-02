@@ -2,31 +2,66 @@
 
 ## Services and ingress
 
-The root Compose project builds three services from the same repository context:
+The root Compose project runs three application services from images built from this repository, plus PostgreSQL:
 
-- `ui`: static React assets behind Nginx on port 8080. This is the only published service. By default it binds to `127.0.0.1:8080`, for a host Cloudflare Tunnel to reach.
+- `ui`: static React assets behind Nginx on port 8080. This is the only published service. It binds to `127.0.0.1:8080`, for the host Nginx to reach.
 - `app`: FastAPI on port 8000, exposed only to the Compose network. Its readiness check requires a successful PostgreSQL connection.
 - `worker`: Python Telegram poller and receipt extractor, exposed only to the Compose network. Its health check uses a loop heartbeat.
+- `db`: PostgreSQL on the private Compose network, without a published port. Database files persist in the named volume `receipt_inbox_postgres`.
 
-PostgreSQL is external to Compose and must be private and reachable from the app and worker. Receipt photos are kept as original downloaded files in the named Docker volume `receipt_inbox_media`, shared by the app and worker; parsed fields, Telegram text, and review history are in PostgreSQL. The volume is outside the containers' writable layers, so replacing containers does not duplicate or remove these files. Originals stay available for review until their project is deleted. Deleting a project permanently removes its receipt rows and image files, freeing the corresponding space in the volume. Do not run `docker compose down -v` unless intentionally deleting the entire media volume.
+App and worker connect to PostgreSQL using the private Compose hostname `db`; Compose builds the connection URL from `.env` values `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. Receipt photos are kept in the named Docker volume `receipt_inbox_media`, shared by the app and worker; parsed fields, Telegram text, and review history are in PostgreSQL. Both named volumes persist when containers are replaced. Deleting a project permanently removes its receipt rows and image files, freeing space in the media volume. Do not run `docker compose down -v` unless intentionally deleting both database and media data.
 
-Set the variables in `.env.example` using a deployment secret manager or a protected `.env` file. `AUTH_MODE=local` skips Cloudflare JWT validation and is only for a single computer; Compose binds the UI to `127.0.0.1`. For an Access-protected deployment, set `AUTH_MODE=cloudflare` and supply the team domain, application audience, reviewer email allowlist, and public HTTPS origin. `APP_ENCRYPTION_KEY` must be durable and identical in app and worker: it decrypts stored Telegram sessions and workspace OpenAI credentials. Keep a secure backup of this key with the database backup. `OPENAI_API_KEY` is an optional fallback; the Settings UI can save a workspace key encrypted in PostgreSQL.
+Set the variables in `.env.example` in a protected `.env` file. Generate `POSTGRES_PASSWORD` with `openssl rand -hex 32`; this URL-safe password is used by both PostgreSQL and the internally built `DATABASE_URL`. Set `APP_ENCRYPTION_KEY` to a separate generated secret. For the VPS, set `AUTH_MODE=cloudflare`, `PUBLIC_ORIGIN=https://admin.meblero.com.ua`, the Cloudflare Access team domain, and application audience. Configure reviewer email access only in the Cloudflare Access policy; the app verifies JWT signature, issuer, audience, and expiry, then records the signed email for audit. Set `IMAGE_PREFIX=ghcr.io/ulyktey/checkflow-telegram-meblero`; GitHub Actions supplies the release tag. Back up `APP_ENCRYPTION_KEY` with the database. `OPENAI_API_KEY` is an optional fallback; the Settings UI can save a workspace key encrypted in PostgreSQL.
 
-The API and worker images run as UID/GID 10001 with a read-only container root, dropped Linux capabilities, and a private writable media volume. Only the UI port is published. If a public ingress is needed, bind it behind the authenticated Cloudflare Tunnel and firewall; do not publish app or database ports.
+The API and worker images run as UID/GID 10001 with a read-only container root, dropped Linux capabilities, and a private writable media volume. Only the UI port is published. Keep the UI bound to loopback behind host Nginx and Cloudflare Access; do not publish app or database ports.
 
-## First deployment
+## Direct VPS ingress with host Nginx
 
-1. Create a private PostgreSQL database and set `DATABASE_URL` in the deployment environment. Do not add PostgreSQL as a public Compose service.
-2. Set `AUTH_MODE=cloudflare`, then configure the Cloudflare Access team domain, application audience, reviewer email allowlist, public origin, and a generated `APP_ENCRYPTION_KEY`. Keep real secrets out of source control and terminal history.
-3. Apply all migrations in lexical/numeric order before starting the containers. Migration `015_openai_usage.sql` adds token usage history. Run the following from a trusted database administration shell with `PG_DSN` set to a libpq-compatible PostgreSQL URL:
+This setup does not use Cloudflare Tunnel. DNS for `admin.meblero.com.ua` should point to the VPS through Cloudflare proxying. Keep the UI published only on `127.0.0.1:8080`; do not expose ports 8000 or 5432. The example Nginx server block uses `/etc/ssl/cloudflare/meblero-origin.pem` and `.key`, for a Cloudflare Origin certificate covering `meblero.com.ua` and `*.meblero.com.ua`; set Cloudflare SSL/TLS to **Full (strict)**. Keep the VPS firewall restricted to web requests through Cloudflare and SSH from trusted addresses. Create a Cloudflare Access self-hosted application for the exact admin hostname and add the intended reviewer allow policy. The API verifies the Access JWT; Nginx forwards its assertion header to the app.
+
+## GitHub Actions deployment
+
+`.github/workflows/deploy.yml` runs for each push to `main` and on manual dispatch. It builds and pushes immutable commit-tagged app, worker, and UI images to GHCR, then connects by SSH, pulls that exact commit, restarts Compose without building on the VPS, and checks health. A failed health check restores the last successfully deployed image tag when available. The deployment never removes Docker volumes.
+
+The VPS does not need a checkout of the application source. A typical persistent deployment directory is `/home/deploy/checkflow/` and contains:
+
+- `compose.yaml`: copied from the pushed commit on every deployment. The deploy script validates it and restores the prior file if the update fails.
+- `.env`: created once on the VPS with production secrets and configuration. The workflow never copies or replaces it.
+- `.deployed-image-tag`: written by a successful deploy so the next failed deploy can roll back.
+- Docker volumes `receipt_inbox_media` and `receipt_inbox_postgres`: hold receipt files and PostgreSQL data and are left untouched by deployments.
+
+The container images in GHCR contain the application code. Host Nginx configuration and its TLS certificate remain under `/etc/nginx/` and are provisioned separately; normal application pushes do not replace them.
+
+In repository settings, open **Secrets and variables → Actions** and add these repository variables and secrets:
+
+| Name | Type | Value |
+| --- | --- | --- |
+| `DEPLOY_HOST` | variable | VPS public hostname or IP |
+| `DEPLOY_USER` | variable | Dedicated SSH user with Docker access and access to the deployment directory |
+| `DEPLOY_PATH` | variable | Absolute directory on VPS containing `compose.yaml` and production `.env` |
+| `GHCR_USERNAME` | variable | GitHub username whose token can read the private packages |
+| `DEPLOY_SSH_KEY` | secret | Private SSH key for the dedicated deploy user |
+| `DEPLOY_KNOWN_HOSTS` | secret | Pinned SSH host key entry for the VPS |
+| `GHCR_PULL_TOKEN` | secret | GitHub personal access token (classic) with `read:packages` and permission to read these GHCR packages |
+
+The workflow uses its own `GITHUB_TOKEN` to publish packages. Keep the packages private and grant the pull token only the access it needs. Repository-level Actions secrets work for private repositories without requiring paid deployment-environment features. Install Docker Engine and the Docker Compose plugin on the VPS before the first workflow run. The deploy user must be able to run `docker compose` without an interactive sudo prompt; do not give the GitHub runner a root password. Place the production `.env` in `DEPLOY_PATH` before deployment and set its `IMAGE_PREFIX` to `ghcr.io/ulyktey/checkflow-telegram-meblero`.
+
+Before the first workflow run, create `DEPLOY_PATH`, put the production `.env` there, and make sure the deploy user can write to it and run Docker Compose. Each workflow run transfers the current `compose.yaml` and deployment script to the VPS. Keep `DEPLOY_PATH` stable and ensure the deploy user can write `.deployed-image-tag` in it.
+
+## First deployment and database migrations
+
+1. Set `POSTGRES_DB`, `POSTGRES_USER`, and a URL-safe `POSTGRES_PASSWORD` in `.env`. PostgreSQL runs as the private Compose service `db`, without a published port.
+2. Set `AUTH_MODE=cloudflare`, Cloudflare Access team domain, application audience, public origin, and `APP_ENCRYPTION_KEY`. Configure allowed reviewer emails in Cloudflare Access, not the app environment.
+3. Start PostgreSQL and copy the migration scripts from your repository checkout to the VPS. The SQL files have no migration ledger, so run this once only for the new database. From your Mac, while in the repository root, copy them with `scp -r migrations deploy@169.58.89.48:/home/deploy/checkflow/`. Then on the VPS:
 
    ```sh
+   docker compose up -d db
    for migration in migrations/*.sql; do
-     psql "$PG_DSN" -v ON_ERROR_STOP=1 -f "$migration"
+     docker compose exec -T db psql -U receipt_inbox -d receipt_inbox -v ON_ERROR_STOP=1 < "$migration"
    done
    ```
 
-4. Start and inspect the three services:
+4. On the VPS, install Docker Engine and the Compose plugin. Create the deployment directory and its production `.env`; the GitHub workflow transfers `compose.yaml` and deploys the images:
 
    ```sh
    docker compose up --build -d
@@ -34,13 +69,15 @@ The API and worker images run as UID/GID 10001 with a read-only container root, 
    docker compose logs --tail=100 app worker ui
    ```
 
-5. Configure Cloudflare Tunnel to forward the protected hostname to `http://127.0.0.1:8080`. Configure an Access allow policy for the reviewer addresses. The UI proxies API requests through the private Compose network and forwards the Access assertion to FastAPI.
+5. Configure the Nginx and Cloudflare Access ingress described above. After the first healthy release, pushes to `main` deploy automatically.
+
+The SQL files are currently plain numbered scripts with no migration ledger or idempotency guarantee. Do not run the full migration loop against an existing database. For a new database, apply them once in numeric order. For an existing database, back it up and confirm which migrations have already been applied before adding any missing migration; record applied migration numbers outside this deployment workflow. A migration runner/ledger is a separate change needed before safe automatic schema migrations can be enabled.
 
 The app and worker use `restart: unless-stopped`. The UI waits for app readiness; the worker also waits for the app to verify database readiness. Restarting containers does not remove PostgreSQL records or the named media volume.
 
 ## Health checks
 
-Run `docker compose ps` and confirm the UI, app, and worker show `healthy`. The API readiness route checks PostgreSQL; Nginx checks its local UI listener; the worker heartbeat detects a stopped or stalled main loop. Docker restarts exited containers according to the restart policy. Review logs with `docker compose logs -f app worker ui`.
+Run `docker compose ps` and confirm the UI, app, worker, and database show `healthy`. The API readiness route checks PostgreSQL; Nginx checks its local UI listener; the worker heartbeat detects a stopped or stalled main loop. Docker restarts exited containers according to the restart policy. Review logs with `docker compose logs -f db app worker ui`.
 
 ## Coordinated backup
 
@@ -48,7 +85,7 @@ For a consistent recovery point, stop the app and worker before backing up Postg
 
 ```sh
 docker compose stop app worker
-pg_dump --format=custom --no-owner "$PG_DSN" > receipt-inbox.dump
+docker compose exec -T db sh -c 'pg_dump --format=custom --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > receipt-inbox.dump
 mkdir -p backups
 docker run --rm \
   -v receipt_inbox_media:/data:ro \
@@ -65,12 +102,12 @@ Restore into a private PostgreSQL database and an empty media volume, with app a
 
 ```sh
 docker compose stop app worker
-pg_restore --clean --if-exists --no-owner --dbname "$PG_DSN" receipt-inbox.dump
+docker compose exec -T db sh -c 'pg_restore --clean --if-exists --no-owner --dbname="$POSTGRES_DB"' < receipt-inbox.dump
 docker run --rm \
   -v receipt_inbox_media:/data \
   -v "$PWD/backups:/backup:ro" \
   alpine:3.20 sh -c 'tar -xzf /backup/receipt-inbox-media.tar.gz -C /data'
-docker compose up -d app worker ui
+docker compose up -d db app worker ui
 docker compose ps
 ```
 

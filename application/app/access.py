@@ -24,10 +24,6 @@ class AccessDenied(Exception):
     """Request has no valid reviewer identity."""
 
 
-class AccessForbidden(Exception):
-    """The verified identity is not on the application reviewer allowlist."""
-
-
 @lru_cache(maxsize=1)
 def _jwks_client() -> PyJWKClient:
     return PyJWKClient(settings.access_jwks_url, cache_keys=True, lifespan=3600)
@@ -47,8 +43,6 @@ def verify_access_assertion(assertion: str) -> AccessIdentity:
     subject = str(claims.get("sub", "")).strip()
     if not subject:
         raise AccessDenied
-    if email.casefold() not in settings.reviewer_email_set:
-        raise AccessForbidden
     return AccessIdentity(subject=subject, email=email, issuer=settings.access_issuer)
 
 
@@ -61,8 +55,6 @@ async def authenticate(request: Request) -> AccessIdentity:
     try:
         return verify_access_assertion(assertion)
     except AccessDenied:
-        raise
-    except AccessForbidden:
         raise
     except Exception as exc:
         # Do not include JWT or remote JWKS details in client-visible errors.

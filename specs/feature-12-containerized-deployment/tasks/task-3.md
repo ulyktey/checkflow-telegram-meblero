@@ -1,6 +1,6 @@
 # Task 3 — Create Compose services for UI, app, and worker with private service networking
 
-Define exactly three application services on a private Compose network, with health-aware startup and a named media volume.
+Define three application services and a private PostgreSQL service on a Compose network, with health-aware startup and named database/media volumes.
 
 **Acceptance:** UI and worker wait for API/database readiness; services can resolve each other on the private network.
 

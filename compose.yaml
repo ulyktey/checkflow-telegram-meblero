@@ -1,5 +1,23 @@
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-receipt_inbox}
+      POSTGRES_USER: ${POSTGRES_USER:-receipt_inbox}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [application]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
   ui:
+    image: ${IMAGE_PREFIX:-checkflow-telegram-meblero}-ui:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: Dockerfile.ui
@@ -13,16 +31,16 @@ services:
     security_opt: [no-new-privileges:true]
 
   app:
+    image: ${IMAGE_PREFIX:-checkflow-telegram-meblero}-app:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: Dockerfile.app
     environment:
       AUTH_MODE: ${AUTH_MODE:-local}
-      DATABASE_URL: ${DATABASE_URL:?set private PostgreSQL connection URL}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-receipt_inbox}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-receipt_inbox}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       CLOUDFLARE_ACCESS_TEAM_DOMAIN: ${CLOUDFLARE_ACCESS_TEAM_DOMAIN:-}
       CLOUDFLARE_ACCESS_AUD: ${CLOUDFLARE_ACCESS_AUD:-}
-      ALLOWED_REVIEWER_EMAILS: ${ALLOWED_REVIEWER_EMAILS:-}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:8080}
       APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?set encryption key}
       MEDIA_ROOT: /var/lib/receipt-inbox/media
@@ -31,6 +49,9 @@ services:
     volumes:
       - receipt_media:/var/lib/receipt-inbox/media
     networks: [application]
+    depends_on:
+      db:
+        condition: service_healthy
     restart: unless-stopped
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
@@ -39,16 +60,16 @@ services:
       - /tmp:rw,noexec,nosuid,size=16m
 
   worker:
+    image: ${IMAGE_PREFIX:-checkflow-telegram-meblero}-worker:${IMAGE_TAG:-local}
     build:
       context: .
       dockerfile: Dockerfile.worker
     environment:
       AUTH_MODE: ${AUTH_MODE:-local}
-      DATABASE_URL: ${DATABASE_URL:?set private PostgreSQL connection URL}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-receipt_inbox}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-receipt_inbox}
       APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?set encryption key}
       CLOUDFLARE_ACCESS_TEAM_DOMAIN: ${CLOUDFLARE_ACCESS_TEAM_DOMAIN:-}
       CLOUDFLARE_ACCESS_AUD: ${CLOUDFLARE_ACCESS_AUD:-}
-      ALLOWED_REVIEWER_EMAILS: ${ALLOWED_REVIEWER_EMAILS:-}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://127.0.0.1:8080}
       MEDIA_ROOT: /var/lib/receipt-inbox/media
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -72,5 +93,7 @@ networks:
     driver: bridge
 
 volumes:
+  postgres_data:
+    name: receipt_inbox_postgres
   receipt_media:
     name: receipt_inbox_media

@@ -8,11 +8,11 @@ Protect the private receipt inbox with an explicit authentication mode. In a sin
 
 - Cloudflare Access email allow policy for up to two reviewers.
 - FastAPI verification of `Cf-Access-Jwt-Assertion` signature, issuer, audience, expiration, and not-before claims using the configured Cloudflare JWKS.
-- Application email allowlist check after cryptographic JWT validation.
-- Consistent 401/403 responses for missing, invalid, untrusted, or disallowed identity.
+- Cloudflare Access policy is the reviewer email allowlist; the app records only the email claim from a verified JWT.
+- Consistent 401 responses for missing or invalid identity assertions.
 - CSRF protection for browser mutations.
 - Append-only audit records with verified issuer, subject, email, request action, and timestamp.
-- Private ingress assumptions: UI through Cloudflare Tunnel/Access; app and worker/database are not public.
+- Private ingress assumptions: UI through Cloudflare Access and host Nginx; app, worker, and database are not public.
 - Local mode for a single computer, without Cloudflare JWT validation and with a localhost-only origin and loopback UI binding.
 
 ## User experience
@@ -23,7 +23,7 @@ An allowed reviewer opens the protected site and works without entering a separa
 
 1. In `cloudflare` mode, the API must reject every non-health request without a valid Access JWT. In `local` mode, it may assign the fixed local identity only when `PUBLIC_ORIGIN` is a localhost origin.
 2. The verifier must enforce RS256 signature verification from the configured team JWKS, exact issuer, expected application audience, `exp`, `nbf`, `sub`, and `email` claims.
-3. The email claim must match one of at most two configured reviewer emails, case-insensitively.
+3. Reviewer admission is decided by the Cloudflare Access policy. The app records the signed email claim for audit but does not maintain a duplicate allowlist.
 4. The app must not trust or use `CF-Access-Authenticated-User-Email` or any other unsigned identity header.
 5. JWTs and credentials must not appear in application logs, user-facing errors, API responses, or audit fields.
 6. State-changing browser requests must pass same-origin and CSRF-token checks.
@@ -36,7 +36,6 @@ An allowed reviewer opens the protected site and works without entering a separa
 
 - `CLOUDFLARE_ACCESS_TEAM_DOMAIN`
 - `CLOUDFLARE_ACCESS_AUD`
-- `ALLOWED_REVIEWER_EMAILS` (one or two comma-separated emails)
 - `AUTH_MODE` (`local` or `cloudflare`; default local in Compose)
 - `PUBLIC_ORIGIN` (HTTPS origin in Cloudflare mode; localhost origin in local mode)
 - `DATABASE_URL`
@@ -45,8 +44,8 @@ Cloudflare setup is documented in the repository README. The browser uses its Ac
 
 ## Acceptance criteria
 
-1. In Cloudflare mode, a valid JWT with correct signature, issuer, audience, time claims, subject, and allowlisted email passes and exposes the verified subject/email to route handlers.
-2. In Cloudflare mode, missing JWT, bad signature, wrong issuer/audience, expired/not-yet-valid JWT, missing required claim, or unallowlisted email is rejected before route handling.
+1. In Cloudflare mode, a valid JWT with correct signature, issuer, audience, time claims, subject, and email passes and exposes the verified subject/email to route handlers.
+2. In Cloudflare mode, missing JWT, bad signature, wrong issuer/audience, expired/not-yet-valid JWT, or missing required claim is rejected before route handling.
 3. Unsigned identity headers cannot grant access or override verified claims.
 4. A browser mutation without the CSRF cookie/header pair or with the wrong Origin is rejected with 403.
 5. Successful authenticated requests and CSRF denials are recorded with verified identity and safe request metadata; assertion values and secrets are never stored.
@@ -57,7 +56,7 @@ Cloudflare setup is documented in the repository README. The browser uses its Ac
 ## Definition of done
 
 - The seven task files in `tasks/` are complete.
-- API auth, allowlist, CSRF, audit migration/writer, and deployment guidance are implemented.
+- API auth, CSRF, audit migration/writer, and deployment guidance are implemented.
 - Security behavior has automated coverage for local and Cloudflare modes, accepted and rejected assertions, and CSRF cases.
 - Container configuration preserves the private service boundary.
 - Evaluation records the evidence and any remaining limitations.
