@@ -23,6 +23,12 @@ def save_login_challenge(
     next_delivery_method: str | None,
     resend_after_seconds: int | None,
 ) -> None:
+    now = datetime.now(timezone.utc)
+    resend_at = (
+        now + timedelta(seconds=resend_after_seconds)
+        if resend_after_seconds is not None
+        else None
+    )
     with engine.begin() as connection:
         connection.execute(
             text(
@@ -33,9 +39,7 @@ def save_login_challenge(
                     state, expires_at)
                    VALUES (:id, :subject, :email, :api_id, :api_hash, :session,
                            :phone_code_hash, :phone, :phone_hint, :next_delivery_method,
-                           CASE WHEN :resend_after_seconds IS NULL THEN NULL
-                                ELSE now() + (:resend_after_seconds * interval '1 second') END,
-                           'code_required', :expires_at)"""
+                           :resend_at, 'code_required', :expires_at)"""
             ),
             {
                 "id": str(challenge_id),
@@ -48,8 +52,8 @@ def save_login_challenge(
                 "phone": phone,
                 "phone_hint": phone_hint,
                 "next_delivery_method": next_delivery_method,
-                "resend_after_seconds": resend_after_seconds,
-                "expires_at": datetime.now(timezone.utc) + timedelta(minutes=10),
+                "resend_at": resend_at,
+                "expires_at": now + timedelta(minutes=10),
             },
         )
 
@@ -85,14 +89,18 @@ def update_challenge_code(
     resend_after_seconds: int | None,
     session: bytes,
 ) -> None:
+    resend_at = (
+        datetime.now(timezone.utc) + timedelta(seconds=resend_after_seconds)
+        if resend_after_seconds is not None
+        else None
+    )
     with engine.begin() as connection:
         connection.execute(
             text(
                 """UPDATE telegram_login_challenges
                    SET phone_code_hash_encrypted = :phone_code_hash,
                        next_delivery_method = :next_delivery_method,
-                       resend_at = CASE WHEN :resend_after_seconds IS NULL THEN NULL
-                                        ELSE now() + (:resend_after_seconds * interval '1 second') END,
+                       resend_at = :resend_at,
                        session_encrypted = :session
                    WHERE id = :id"""
             ),
@@ -100,7 +108,7 @@ def update_challenge_code(
                 "id": str(challenge_id),
                 "phone_code_hash": phone_code_hash,
                 "next_delivery_method": next_delivery_method,
-                "resend_after_seconds": resend_after_seconds,
+                "resend_at": resend_at,
                 "session": session,
             },
         )
