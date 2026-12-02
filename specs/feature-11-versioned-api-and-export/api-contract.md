@@ -12,7 +12,7 @@
 | Group | Routes |
 | --- | --- |
 | Telegram settings | `GET /settings/telegram/status`, `POST /settings/telegram/start`, `POST /settings/telegram/verify`, `GET /settings/telegram/dialogs`, `PUT /settings/telegram/source`, `POST /settings/telegram/test`, `PUT /settings/telegram/polling`, `DELETE /settings/telegram/connection` |
-| Provider settings | `GET /settings/provider`, `PUT /settings/provider` |
+| Provider status and usage | `GET /settings/provider`, `GET /settings/provider/usage` |
 | Polling and albums | `POST /poll`, `GET /poll/status`, `GET /albums?limit=50&offset=0` |
 | Projects | `GET /projects`, `GET /projects/summaries`, `GET /projects/{id}/summary`, `GET /projects/{id}/receipts`, project/alias mutations, `GET /unassigned`, `PUT /media/{id}/project` |
 | Extraction and review | `GET /extractions`, `GET /receipts/review-queue`, `GET /receipts/{id}`, `GET /receipts/{id}/image`, `PATCH /receipts/{id}`, and receipt confirm/reject/duplicate actions |

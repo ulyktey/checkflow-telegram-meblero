@@ -10,7 +10,7 @@ type TelegramStatus = {
   sources: TelegramSource[];
   updated_at: string | null;
 };
-type ProviderSettings = { provider: "openai"; model: string; configured: boolean; credential_source: "workspace" | "environment" | "missing" };
+type ProviderStatus = { provider: "openai"; configured: boolean; credential_source: "environment" | "missing" };
 type OpenAIUsage = { totals: Array<{ model: string; calls: number; input_tokens: number; cached_input_tokens: number; output_tokens: number; cost_usd: number | null }>; daily: Array<{ day: string; model: string; input_tokens: number; output_tokens: number; cost_usd: number | null }> };
 type IngestionStatus = {
   sources: TelegramSource[];
@@ -110,7 +110,7 @@ const errorMessages: Record<string, string> = {
   not_found: "Запитаний запис не знайдено.", method_not_allowed: "Ця дія недоступна.",
   validation_error: "Перевірте введені дані.", request_failed: "Не вдалося виконати запит.",
   invalid_export_status: "Оберіть доступний статус чека.", invalid_date_range: "Початкова дата має бути не пізніше кінцевої.",
-  invalid_model: "Вкажіть назву моделі OpenAI.", invalid_review_status: "Оберіть доступний статус перевірки.",
+  invalid_review_status: "Оберіть доступний статус перевірки.",
   payable_total_required: "Вкажіть суму до сплати.", valid_currency_required: "Вкажіть валюту чека.",
   project_required: "Оберіть проєкт для чека.", project_archived: "Архівний проєкт не можна вибрати для нових чеків.",
   telegram_disconnected: "Спочатку підключіть обліковий запис Telegram.", source_not_selected: "Спочатку оберіть чат або канал.",
@@ -196,11 +196,8 @@ function App() {
   const [initialLoading, setInitialLoading] = React.useState(true);
   const [csrfToken, setCsrfToken] = React.useState("");
   const [status, setStatus] = React.useState<TelegramStatus | null>(null);
-  const [providerSettings, setProviderSettings] = React.useState<ProviderSettings | null>(null);
+  const [providerStatus, setProviderStatus] = React.useState<ProviderStatus | null>(null);
   const [openAIUsage, setOpenAIUsage] = React.useState<OpenAIUsage | null>(null);
-  const [providerModel, setProviderModel] = React.useState("gpt-6-luna");
-  const [providerApiKey, setProviderApiKey] = React.useState("");
-  const [useEnvironmentProvider, setUseEnvironmentProvider] = React.useState(false);
   const [pollStatus, setPollStatus] = React.useState<IngestionStatus | null>(null);
   const [albums, setAlbums] = React.useState<ReceiptAlbum[]>([]);
   const [projects, setProjects] = React.useState<Project[]>([]);
@@ -259,9 +256,8 @@ function App() {
   }, []);
 
   const refreshProviderSettings = React.useCallback(async () => {
-    const result = await api<ProviderSettings>("/api/v1/settings/provider");
-    setProviderSettings(result);
-    setProviderModel(result.model);
+    const result = await api<ProviderStatus>("/api/v1/settings/provider");
+    setProviderStatus(result);
   }, []);
 
   const refreshOpenAIUsage = React.useCallback(async () => {
@@ -505,21 +501,6 @@ function App() {
       }, csrfToken);
       await refreshStatus();
       setMessage(`Інтервал для «${source.title}» збережено: кожні ${interval} хв.`);
-    });
-  }
-
-  function saveProviderSettings(event: React.FormEvent) {
-    event.preventDefault();
-    void act(async () => {
-      const result = await api<ProviderSettings>("/api/v1/settings/provider", {
-        method: "PUT",
-        body: JSON.stringify({ model: providerModel, api_key: useEnvironmentProvider ? null : (providerApiKey.trim() || null), use_environment: useEnvironmentProvider }),
-      }, csrfToken);
-      setProviderSettings(result);
-      setProviderModel(result.model);
-      setProviderApiKey("");
-      setUseEnvironmentProvider(false);
-      setMessage("Налаштування OpenAI збережено. Ключ зашифровано й надалі не показуватиметься.");
     });
   }
 
@@ -820,15 +801,8 @@ function App() {
         </article>
       </section>
       <section className="provider-settings panel">
-        <div className="panel-heading"><div><p className="eyebrow">Розпізнавання чеків</p><h3>Сервіс OpenAI</h3></div><span className={`state-tag ${providerSettings?.configured ? "good" : ""}`}>{providerSettings?.configured ? "Налаштовано" : "Потрібне налаштування"}</span></div>
-        <p className="helper">API-ключ шифрується перед збереженням. Збережений ключ не передається в браузер. Використовуйте ключ робочого простору або ключ зі змінних середовища контейнера.</p>
-        <form className="provider-form" onSubmit={saveProviderSettings}>
-          <label>Модель OpenAI<input value={providerModel} onChange={(event) => setProviderModel(event.target.value)} required maxLength={120} disabled={useEnvironmentProvider} /></label>
-          <label>API-ключ OpenAI<input type="password" autoComplete="new-password" value={providerApiKey} onChange={(event) => setProviderApiKey(event.target.value)} placeholder={providerSettings?.credential_source === "workspace" ? "Залиште порожнім, щоб зберегти поточний ключ" : "Вставте API-ключ для зашифрованого збереження"} minLength={20} disabled={useEnvironmentProvider} /></label>
-          <label className="checkbox-label"><input type="checkbox" checked={useEnvironmentProvider} onChange={(event) => setUseEnvironmentProvider(event.target.checked)} /> Використовувати налаштування зі змінних середовища</label>
-          <div className="provider-status">Джерело ключа: <strong>{labelFor(providerSettings?.credential_source ?? "missing")}</strong></div>
-          <button className="button button-primary" disabled={busy || !csrfToken || !providerModel.trim()}>{busy ? "Збереження…" : "Зберегти налаштування OpenAI"}</button>
-        </form>
+        <div className="panel-heading"><div><p className="eyebrow">Розпізнавання чеків</p><h3>Сервіс OpenAI</h3></div><span className={`state-tag ${providerStatus?.configured ? "good" : ""}`}>{providerStatus?.configured ? "Налаштовано на сервері" : "Не налаштовано на сервері"}</span></div>
+        <p className="helper">Модель і API-ключ задаються лише у файлі `.env` на сервері та використовуються фоновим обробником. Їх не можна переглянути або змінити в браузері.</p>
         <div className="usage-section">
           <div className="album-section-heading"><div><h4>Використання токенів</h4><p>Історія запитів до OpenAI за всіма моделями, з орієнтовною вартістю в доларах США.</p></div><button className="button button-secondary" onClick={() => refreshAction(refreshOpenAIUsage)} disabled={busy}>{busy ? "Оновлення…" : "Оновити"}</button></div>
           {!openAIUsage?.totals.length ? <p className="helper">Використання з’явиться після наступного запиту до OpenAI.</p> : <div className="usage-table-wrap"><table className="usage-table"><thead><tr><th>Модель</th><th>Запити</th><th>Вхідні токени</th><th>З них кешовані</th><th>Вихідні токени</th><th>Орієнтовна вартість</th></tr></thead><tbody>{openAIUsage.totals.map((item) => <tr key={item.model}><td>{item.model}</td><td>{item.calls}</td><td>{item.input_tokens.toLocaleString("uk-UA")}</td><td>{item.cached_input_tokens.toLocaleString("uk-UA")}</td><td>{item.output_tokens.toLocaleString("uk-UA")}</td><td>{item.cost_usd === null ? "Ціну не налаштовано" : `$${item.cost_usd.toFixed(4)} USD`}</td></tr>)}</tbody></table></div>}
