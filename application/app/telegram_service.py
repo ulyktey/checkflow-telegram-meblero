@@ -62,7 +62,9 @@ async def start_login(api_id: int, api_hash: str, phone: str, subject: str, emai
         await client.connect()
         sent_code = await client.send_code_request(phone.strip())
         delivery_method = _code_delivery_method(sent_code)
-        logger.info("Telegram login code requested (delivery_method=%s)", delivery_method)
+        # Uvicorn does not enable INFO for this application logger by default.
+        # Keep this safe delivery hint visible in Docker logs without exposing secrets.
+        logger.warning("Telegram login code requested (delivery_method=%s)", delivery_method)
         challenge_id = uuid4()
         await _store(clear_reviewer_challenges, subject)
         await _store(
