@@ -415,14 +415,24 @@ function App() {
   function beginLogin(event: React.FormEvent) {
     event.preventDefault();
     void act(async () => {
-      const result = await api<{ challenge_id: string; phone_hint: string }>(
+      const result = await api<{ challenge_id: string; phone_hint: string; delivery_method: string }>(
         "/api/v1/settings/telegram/start",
         { method: "POST", body: JSON.stringify({ api_id: Number(apiId), api_hash: apiHash, phone_number: phone }) },
         csrfToken,
       );
       setChallengeId(result.challenge_id);
       setPhoneHint(result.phone_hint);
-      setMessage(`Telegram надіслав код входу на номер ${result.phone_hint}.`);
+      const deliveryInstructions: Record<string, string> = {
+        telegram_app: "Перевірте службове повідомлення від Telegram на іншому пристрої, де відкрито цей акаунт.",
+        sms: `Перевірте SMS на номері ${result.phone_hint}.`,
+        call: `Очікуйте дзвінок на номер ${result.phone_hint}.`,
+        flash_call: `Перевірте журнал дзвінків номера ${result.phone_hint}.`,
+        missed_call: `Перевірте журнал дзвінків номера ${result.phone_hint}.`,
+        email: "Перевірте пошту, прив’язану до Telegram-акаунта.",
+        email_setup_required: "Telegram просить спершу налаштувати пошту для входу.",
+        fragment_sms: "Telegram спрямував код через Fragment.",
+      };
+      setMessage(deliveryInstructions[result.delivery_method] ?? `Telegram прийняв запит для номера ${result.phone_hint}, але спосіб доставки не визначено.`);
     });
   }
 

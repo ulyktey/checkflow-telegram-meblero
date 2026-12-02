@@ -54,13 +54,15 @@ def _dialog_type(entity: object) -> str:
     return "private"
 
 
-async def start_login(api_id: int, api_hash: str, phone: str, subject: str, email: str) -> tuple[UUID, str]:
+async def start_login(api_id: int, api_hash: str, phone: str, subject: str, email: str) -> tuple[UUID, str, str]:
     if api_id <= 0 or len(api_hash.strip()) < 20 or not phone.strip():
         raise TelegramFlowError("validation_error", "Enter a valid Telegram API ID, API hash, and phone number.")
     client = TelegramClient(StringSession(), api_id, api_hash.strip())
     try:
         await client.connect()
         sent_code = await client.send_code_request(phone.strip())
+        delivery_method = _code_delivery_method(sent_code)
+        logger.info("Telegram login code requested (delivery_method=%s)", delivery_method)
         challenge_id = uuid4()
         await _store(clear_reviewer_challenges, subject)
         await _store(
@@ -75,7 +77,7 @@ async def start_login(api_id: int, api_hash: str, phone: str, subject: str, emai
             encrypt_secret(phone.strip()),
             _mask_phone(phone),
         )
-        return challenge_id, _mask_phone(phone)
+        return challenge_id, _mask_phone(phone), delivery_method
     except errors.PhoneNumberInvalidError as exc:
         raise TelegramFlowError("invalid_phone", "Telegram did not accept this phone number.") from exc
     except errors.FloodWaitError as exc:
@@ -87,6 +89,25 @@ async def start_login(api_id: int, api_hash: str, phone: str, subject: str, emai
         raise TelegramFlowError("telegram_unavailable", "Could not start Telegram login.", 503) from exc
     finally:
         await _close_client(client)
+
+
+def _code_delivery_method(sent_code: object) -> str:
+    code_type = getattr(sent_code, "type", None)
+    type_name = type(code_type).__name__
+    return {
+        "SentCodeTypeApp": "telegram_app",
+        "SentCodeTypeSms": "sms",
+        "SentCodeTypeCall": "call",
+        "SentCodeTypeFlashCall": "flash_call",
+        "SentCodeTypeMissedCall": "missed_call",
+        "SentCodeTypeEmailCode": "email",
+        "SentCodeTypeSetUpEmailRequired": "email_setup_required",
+        "SentCodeTypeSetUpEmailSent": "email",
+        "SentCodeTypeFragmentSms": "fragment_sms",
+        "SentCodeTypeFirebaseSms": "sms",
+        "SentCodeTypeSmsWord": "sms",
+        "SentCodeTypeSmsPhrase": "sms",
+    }.get(type_name, "other")
 
 
 async def verify_login(

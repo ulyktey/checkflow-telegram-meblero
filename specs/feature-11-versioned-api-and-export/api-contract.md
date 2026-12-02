@@ -18,6 +18,8 @@
 | Extraction and review | `GET /extractions`, `GET /receipts/review-queue`, `GET /receipts/{id}`, `GET /receipts/{id}/image`, `PATCH /receipts/{id}`, and receipt confirm/reject/duplicate actions |
 | Export | `GET /exports/receipts.json` |
 
+`POST /settings/telegram/start` returns a safe `delivery_method` indicator (`telegram_app`, `sms`, `call`, `email`, or another supported method) so the UI can tell the reviewer where Telegram routed the login code. It never returns the code or Telegram's `phone_code_hash`.
+
 ## JSON export
 
 `GET /api/v1/exports/receipts.json` accepts `project_id`, `date_from`, `date_to`, `status`, `limit` (1–1000), and `offset`.

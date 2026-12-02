@@ -53,7 +53,7 @@ async def get_status() -> Any:
 async def start_login(body: StartLoginRequest, request: Request) -> dict[str, object]:
     identity = request.state.access_identity
     try:
-        challenge_id, phone_hint = await telegram_service.start_login(
+        challenge_id, phone_hint, delivery_method = await telegram_service.start_login(
             body.api_id,
             body.api_hash.get_secret_value(),
             body.phone_number,
@@ -64,6 +64,7 @@ async def start_login(body: StartLoginRequest, request: Request) -> dict[str, ob
             "schema_version": "1",
             "challenge_id": str(challenge_id),
             "phone_hint": phone_hint,
+            "delivery_method": delivery_method,
             "status": "code_required",
         }
     except telegram_service.TelegramFlowError as exc:
