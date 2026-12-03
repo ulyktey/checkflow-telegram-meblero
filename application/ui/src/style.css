@@ -168,6 +168,9 @@ h1 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
 .project-summary-open strong { font-size: 20px; }
 .project-summary-open span { font-weight: 700; }
 .project-summary-open small { color: #718099; }
+.project-review-warning { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding: 10px 12px; border: 1px solid #f3cf88; border-radius: 10px; background: #fff8e8; color: #76500b; font-size: 12px; font-weight: 650; }
+.project-review-warning button { flex: 0 0 auto; padding: 5px 8px; border: 0; border-radius: 7px; background: #f6e8c6; color: #684700; font: inherit; cursor: pointer; }
+.project-review-warning button:hover { background: #f0dcae; }
 .project-accordion { margin-top: 12px; padding: 15px; border: 1px solid #e2e8ef; border-radius: 11px; background: #fff; }
 .project-accordion-heading, .archived-project-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .project-accordion-heading { margin-bottom: 10px; color: #34425a; }

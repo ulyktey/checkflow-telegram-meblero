@@ -179,7 +179,7 @@ def list_project_receipts(
                                 ELSE COALESCE(review.status, 'pending')
                               END AS status,
                               COALESCE(review.payment_mark, extraction.payment_mark) AS payment_mark,
-                              media.download_state, job.status AS job_status,
+                              media.download_state, job.status AS job_status, extraction.extraction_model,
                               COALESCE(review.project_id, media.project_id) AS project_id,
                               message.text AS source_text
                        FROM media_files media
@@ -187,7 +187,7 @@ def list_project_receipts(
                        LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
                        LEFT JOIN LATERAL (
                            SELECT candidate.receipt_date, candidate.payable_total, candidate.currency,
-                                  candidate.payment_mark
+                                  candidate.payment_mark, candidate.model AS extraction_model
                            FROM receipt_extractions candidate
                            WHERE candidate.media_file_id = media.id ORDER BY candidate.created_at DESC LIMIT 1
                        ) extraction ON true
@@ -199,7 +199,8 @@ def list_project_receipts(
                               message.message_id, message.sent_at, message.sender_id, receipt.receipt_date,
                               receipt.payable_total, receipt.currency, receipt.status,
                               receipt.payment_mark, 'none'::TEXT AS download_state,
-                              'completed'::TEXT AS job_status, receipt.project_id, message.text AS source_text
+                              'completed'::TEXT AS job_status, NULL::TEXT AS extraction_model,
+                              receipt.project_id, message.text AS source_text
                        FROM text_receipts receipt
                        JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
                        WHERE receipt.project_id = :project_id
@@ -226,7 +227,10 @@ def list_project_receipts(
          "payable_total": str(row["payable_total"]) if row["payable_total"] is not None else None,
          "currency": row["currency"].strip() if row["currency"] else None,
          "status": row["status"], "payment_mark": row["payment_mark"],
-         "download_state": row["download_state"], "extraction_status": row["job_status"] or row["download_state"]}
+         "download_state": row["download_state"],
+         "extraction_status": row["job_status"] if row["job_status"] in {"queued", "processing", "retry_wait"}
+             else ("extracted" if row["source_type"] == "image" and row["extraction_model"] else
+                   ("extracted" if row["source_type"] == "text" else row["job_status"] or row["download_state"]))}
         for row in rows
     ]
 

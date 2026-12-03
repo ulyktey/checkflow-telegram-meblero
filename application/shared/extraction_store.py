@@ -56,11 +56,11 @@ def save_extraction(
                    (media_file_id, schema_version, image_sha256, model, prompt_version, provider_response_id,
                     document_type, receipt_date, amount_candidate, amount_role, amount_confidence,
                     payable_total, currency, printed_project_label, payment_mark, evidence_text,
-                    uncertainty_reason, validation_warnings, raw_output)
+                    uncertainty_reason, validation_warnings, receipt_breakdown, raw_output)
                    VALUES (:media_file_id, :schema_version, :image_sha256, :model, :prompt_version, :response_id,
                     :document_type, :receipt_date, :amount_candidate, :amount_role, :amount_confidence,
                     :payable_total, :currency, :printed_project_label, :payment_mark, :evidence_text,
-                    :uncertainty_reason, CAST(:warnings AS JSONB), CAST(:raw_output AS JSONB))
+                    :uncertainty_reason, CAST(:warnings AS JSONB), CAST(:receipt_breakdown AS JSONB), CAST(:raw_output AS JSONB))
                    ON CONFLICT (media_file_id, schema_version) DO UPDATE SET
                     image_sha256 = EXCLUDED.image_sha256, model = EXCLUDED.model, prompt_version = EXCLUDED.prompt_version,
                     provider_response_id = EXCLUDED.provider_response_id,
@@ -70,7 +70,8 @@ def save_extraction(
                     currency = EXCLUDED.currency, printed_project_label = EXCLUDED.printed_project_label,
                     payment_mark = EXCLUDED.payment_mark, evidence_text = EXCLUDED.evidence_text,
                     uncertainty_reason = EXCLUDED.uncertainty_reason,
-                    validation_warnings = EXCLUDED.validation_warnings, raw_output = EXCLUDED.raw_output,
+                    validation_warnings = EXCLUDED.validation_warnings, receipt_breakdown = EXCLUDED.receipt_breakdown,
+                    raw_output = EXCLUDED.raw_output,
                     updated_at = now()"""
             ),
             {
@@ -83,6 +84,7 @@ def save_extraction(
                     "payment_mark", "evidence_text", "uncertainty_reason",
                 )},
                 "warnings": json.dumps(result["validation_warnings"], ensure_ascii=False),
+                "receipt_breakdown": json.dumps(result["receipt_breakdown"], ensure_ascii=False, default=str),
                 "raw_output": json.dumps(result["raw_output"], ensure_ascii=False),
             },
         )
@@ -205,7 +207,7 @@ def list_extractions(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
                           extraction.document_type, extraction.receipt_date, extraction.amount_candidate,
                           extraction.amount_role, extraction.amount_confidence, extraction.payable_total,
                           extraction.currency, extraction.printed_project_label, extraction.payment_mark,
-                          extraction.evidence_text, extraction.uncertainty_reason,
+                          extraction.evidence_text, extraction.uncertainty_reason, extraction.receipt_breakdown,
                           extraction.model, extraction.prompt_version, extraction.review_status
                    FROM media_files media
                    JOIN telegram_messages message ON message.id = media.telegram_message_id
@@ -235,6 +237,7 @@ def list_extractions(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
             "currency": row["currency"].strip() if row["currency"] else None,
             "printed_project_label": row["printed_project_label"],
             "payment_mark": row["payment_mark"], "evidence_text": row["evidence_text"],
+            "receipt_breakdown": row["receipt_breakdown"] or [],
             "uncertainty_reason": row["uncertainty_reason"], "model": row["model"],
             "prompt_version": row["prompt_version"], "review_status": row["review_status"],
         }

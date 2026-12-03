@@ -167,6 +167,64 @@ def get_receipt_detail(media_id: int) -> dict[str, Any]:
     }
 
 
+def request_receipt_reprocessing(media_id: int, reviewer_subject: str, reviewer_email: str) -> None:
+    """Queue a fresh extraction without changing a human-reviewed receipt record."""
+    with engine.begin() as connection:
+        media = connection.execute(
+            text("""SELECT download_state, exact_duplicate_of_media_id
+                   FROM media_files WHERE id = :id FOR UPDATE"""),
+            {"id": media_id},
+        ).mappings().first()
+        if not media:
+            raise ReviewError("receipt_not_found", 404)
+        if media["download_state"] != "downloaded":
+            raise ReviewError("image_not_available", 409)
+        if media["exact_duplicate_of_media_id"] is not None:
+            raise ReviewError("duplicate_not_reprocessable", 409)
+
+        extraction = connection.execute(
+            text("SELECT 1 FROM receipt_extractions WHERE media_file_id = :id LIMIT 1"),
+            {"id": media_id},
+        ).first()
+        if not extraction:
+            raise ReviewError("extraction_not_found", 409)
+
+        job = connection.execute(
+            text("""SELECT id, status, attempt_count FROM processing_jobs
+                   WHERE media_file_id = :id AND job_type = 'extract_receipt'
+                   ORDER BY updated_at DESC, created_at DESC LIMIT 1 FOR UPDATE"""),
+            {"id": media_id},
+        ).mappings().first()
+        if job and job["status"] in {"queued", "processing", "retry_wait"}:
+            raise ReviewError("extraction_in_progress", 409)
+
+        if job:
+            connection.execute(
+                text("""UPDATE processing_jobs SET status = 'queued', attempt_count = 0,
+                          available_at = now(), lease_expires_at = NULL, lease_token = NULL,
+                          last_error_code = NULL, updated_at = now() WHERE id = :id"""),
+                {"id": job["id"]},
+            )
+            previous_status = job["status"]
+        else:
+            connection.execute(
+                text("""INSERT INTO processing_jobs (media_file_id, job_type, schema_version, status)
+                       VALUES (:id, 'extract_receipt', 'manual-reprocess', 'queued')"""),
+                {"id": media_id},
+            )
+            previous_status = None
+
+        connection.execute(
+            text("""INSERT INTO receipt_review_events
+                       (media_file_id, reviewer_subject, reviewer_email, action, before_state, after_state)
+                   VALUES (:id, :subject, :email, 'reprocessing_requested',
+                           CAST(:before AS JSONB), CAST(:after AS JSONB))"""),
+            {"id": media_id, "subject": reviewer_subject, "email": reviewer_email,
+             "before": json.dumps({"extraction_job_status": previous_status}),
+             "after": json.dumps({"extraction_job_status": "queued"})},
+        )
+
+
 def get_private_image(media_id: int) -> tuple[Path, str]:
     with engine.connect() as connection:
         row = connection.execute(
@@ -439,6 +497,7 @@ def _select_detail(connection, media_id: int):
                       extraction.amount_candidate, extraction.amount_role, extraction.amount_confidence,
                       extraction.printed_project_label, extraction.payment_mark AS extracted_payment_mark,
                       extraction.evidence_text, extraction.uncertainty_reason,
+                      extraction.receipt_breakdown,
                       extraction.model, extraction.prompt_version, extraction.provider_response_id,
                       review.status, review.document_type, review.receipt_date,
                       review.payable_total, review.currency, review.payment_mark,
@@ -485,6 +544,7 @@ def _detail_from_row(row) -> dict[str, Any]:
             "amount_candidate": row["amount_candidate"], "amount_role": row["amount_role"],
             "amount_confidence": row["amount_confidence"], "printed_project_label": row["printed_project_label"],
             "payment_mark": row["extracted_payment_mark"], "evidence_text": row["evidence_text"],
+            "receipt_breakdown": row["receipt_breakdown"] or [],
             "uncertainty_reason": row["uncertainty_reason"], "model": row["model"],
             "prompt_version": row["prompt_version"], "provider_response_id": row["provider_response_id"],
         },

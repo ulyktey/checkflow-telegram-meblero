@@ -16,6 +16,7 @@ from shared.review_store import (
     get_receipt_detail,
     list_review_queue,
     mark_possible_duplicate,
+    request_receipt_reprocessing,
     reject_receipt,
     resolve_duplicate,
     save_corrections,
@@ -88,6 +89,21 @@ async def receipt_image(media_id: int):
         return _review_error(exc)
     except Exception:
         return JSONResponse(status_code=503, content={"code": "storage_unavailable", "message": "Receipt image is unavailable."})
+
+
+@router.post("/{media_id}/reprocess")
+async def reprocess_receipt(media_id: int, request: Request):
+    identity: AccessIdentity = request.state.access_identity
+    try:
+        await run_in_threadpool(
+            request_receipt_reprocessing, media_id, identity.subject, identity.email
+        )
+        detail = await run_in_threadpool(get_receipt_detail, media_id)
+        return {"schema_version": "1", **detail}
+    except ReviewError as exc:
+        return _review_error(exc)
+    except Exception:
+        return JSONResponse(status_code=503, content={"code": "storage_unavailable", "message": "Receipt could not be queued for reprocessing."})
 
 
 @router.patch("/{media_id}")
@@ -179,5 +195,8 @@ def _review_error(exc: ReviewError) -> JSONResponse:
         "duplicate_target_required": "Select the receipt this image duplicates.",
         "duplicate_target_not_found": "The selected duplicate receipt was not found.",
         "invalid_duplicate_target": "A receipt cannot be marked as its own duplicate.",
+        "extraction_in_progress": "Receipt extraction is already queued or running.",
+        "extraction_not_found": "There is no previous extraction to retry.",
+        "duplicate_not_reprocessable": "An exact duplicate image cannot be reprocessed.",
     }
     return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": messages.get(exc.code, "Receipt review action is invalid.")})

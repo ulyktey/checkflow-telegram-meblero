@@ -41,6 +41,14 @@ _RECEIPT_STATE = """WITH receipt_state AS (
            CASE WHEN review.status = 'confirmed' AND review.payable_total >= 0
                      AND review.currency IS NOT NULL AND char_length(btrim(review.currency)) = 3
                 THEN upper(btrim(review.currency)) ELSE NULL END AS currency,
+           CASE WHEN extraction.model IS NOT NULL
+                     AND COALESCE(review.payable_total, extraction.payable_total) IS NULL
+                     AND COALESCE(review.status, 'pending') = 'pending'
+                     AND media.exact_duplicate_of_media_id IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM receipt_duplicate_matches dup_match
+                                     WHERE dup_match.status = 'possible'
+                                       AND media.id IN (dup_match.candidate_media_id, dup_match.matched_media_id))
+                THEN TRUE ELSE FALSE END AS amount_check_required,
            CASE WHEN review.media_file_id IS NOT NULL
                 THEN COALESCE(review.receipt_date, (message.sent_at AT TIME ZONE 'UTC')::date)
                 ELSE COALESCE(extraction.receipt_date, (message.sent_at AT TIME ZONE 'UTC')::date)
@@ -49,7 +57,7 @@ _RECEIPT_STATE = """WITH receipt_state AS (
     LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
     LEFT JOIN telegram_messages message ON message.id = media.telegram_message_id
     LEFT JOIN LATERAL (
-        SELECT candidate.receipt_date FROM receipt_extractions candidate
+        SELECT candidate.receipt_date, candidate.payable_total, candidate.model FROM receipt_extractions candidate
         WHERE candidate.media_file_id = media.id ORDER BY candidate.created_at DESC LIMIT 1
     ) extraction ON true
     WHERE COALESCE(review.project_id, media.project_id) IS NOT NULL
@@ -68,6 +76,7 @@ _RECEIPT_STATE = """WITH receipt_state AS (
                 ELSE 'needs_review' END AS category,
            CASE WHEN receipt.status = 'confirmed' THEN receipt.payable_total ELSE NULL END AS payable_total,
            CASE WHEN receipt.status = 'confirmed' THEN upper(btrim(receipt.currency)) ELSE NULL END AS currency,
+           FALSE AS amount_check_required,
            COALESCE(receipt.receipt_date, (message.sent_at AT TIME ZONE 'UTC')::date) AS effective_date
     FROM text_receipts receipt
     JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
@@ -93,6 +102,7 @@ def list_project_summaries(
                           count(state.media_id) FILTER (WHERE state.category = 'confirmed_paid') AS confirmed_paid_count,
                           count(state.media_id) FILTER (WHERE state.category = 'payment_unverified') AS payment_unverified_count,
                           count(state.media_id) FILTER (WHERE state.category = 'needs_review') AS needs_review_count,
+                          count(state.media_id) FILTER (WHERE state.amount_check_required) AS amount_check_count,
                           count(state.media_id) FILTER (WHERE state.category = 'possible_duplicate') AS possible_duplicate_count,
                           count(state.media_id) FILTER (WHERE state.category = 'duplicate') AS duplicate_count,
                           count(state.media_id) FILTER (WHERE state.category = 'rejected') AS rejected_count
@@ -127,7 +137,8 @@ def list_project_summaries(
         if status != "all" and counts[status] == 0:
             continue
         by_project[int(row["id"])] = {"project_id": int(row["id"]), "project_name": row["name"],
-            "created_at": row["created_at"].isoformat(), "counts": counts, "totals_by_currency": []}
+            "created_at": row["created_at"].isoformat(), "counts": counts,
+            "amount_check_count": int(row["amount_check_count"]), "totals_by_currency": []}
     currency_totals: dict[int, dict[str, dict[str, Decimal | None]]] = {}
     for row in totals:
         category = row["category"]
@@ -163,6 +174,7 @@ def get_project_summary(
         "project_name": "",
         "created_at": None,
         "counts": {category: 0 for category in sorted(STATUS_CATEGORIES)},
+        "amount_check_count": 0,
         "totals_by_currency": [],
     }
 

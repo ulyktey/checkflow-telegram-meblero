@@ -30,7 +30,7 @@ type Project = { id: number; name: string; created_from: string; created_at: str
 type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; source_type: "image" | "text"; source_text: string | null; message_id: number; sent_at: string; sender_id: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string };
 type AppView = "settings" | "inbox" | "projects" | "review" | "export";
 type ProjectSummary = {
-  project_id: number; project_name: string; created_at: string | null;
+  project_id: number; project_name: string; created_at: string | null; amount_check_count: number;
   counts: { confirmed_paid: number; payment_unverified: number; needs_review: number; possible_duplicate: number; duplicate: number; rejected: number };
   totals_by_currency: Array<{ currency: string; confirmed_paid: string; payment_unverified: string }>;
 };
@@ -55,7 +55,9 @@ type ExtractionRecord = {
   currency: string | null; printed_project_label: string | null; payment_mark: string | null;
   evidence_text: string | null; uncertainty_reason: string | null; model: string | null;
   prompt_version: string | null; review_status: string | null;
+  receipt_breakdown: Array<{ receipt_date: string | null; amount_candidate: string | null; amount_role: string; amount_confidence: string; payable_total: string | null; currency: string | null; evidence_text: string }>;
 };
+type ReceiptBreakdownItem = { receipt_date: string | null; amount_candidate: string | null; amount_role: string; amount_confidence: string; payable_total: string | null; currency: string | null; evidence_text: string };
 type ReviewQueueItem = {
   media_id: number; mime_type: string | null; download_state: string; message_id: number;
   sent_at: string; sender_id: string | null; project_id: number | null; source_text: string | null; chat_label: string | null; status: string;
@@ -68,7 +70,7 @@ type ReviewDetail = {
   chat_title: string | null; grouped_id: string | null; chat_label: string | null;
   label_source: string; association_status: string; label_evidence: Array<{text?: string; message_id?: number}>;
   extraction_status: string; last_error_code: string | null;
-  extraction: {document_type: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; amount_candidate: string | null; amount_role: string | null; amount_confidence: string | null; printed_project_label: string | null; payment_mark: string | null; evidence_text: string | null; uncertainty_reason: string | null; model: string | null; prompt_version: string | null};
+  extraction: {document_type: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; amount_candidate: string | null; amount_role: string | null; amount_confidence: string | null; printed_project_label: string | null; payment_mark: string | null; evidence_text: string | null; uncertainty_reason: string | null; model: string | null; prompt_version: string | null; receipt_breakdown: ReceiptBreakdownItem[]};
   review: {status: string; document_type: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; payment_mark: string | null; project_id: number | null; project_name: string | null; duplicate_of_media_id: number | null; confirmation_source: string | null};
   exact_duplicate_of_media_id: number | null;
   possible_duplicate_matches: Array<{match_id: number; media_id: number; message_id: number; sent_at: string; similarity_score: number; reasons: string[]; payable_total: string | null; currency: string | null}>;
@@ -102,6 +104,7 @@ const labels: Record<string, string> = {
   correction_saved: "Виправлення збережено", duplicate_resolved: "Дублікат оброблено",
   auto_confirmed: "Автоматично підтверджено",
   automatic_extraction: "Автоматичне розпізнавання",
+  reprocessing_requested: "Запитано повторне розпізнавання",
   change: "Здача", tendered: "Видано готівкою", moderate: "помірна",
 };
 
@@ -127,6 +130,9 @@ const errorMessages: Record<string, string> = {
   login_incomplete: "Не вдалося завершити вхід у Telegram.", telegram_reauth_required: "Підключіть обліковий запис Telegram повторно.",
   dialog_permission_denied: "Підключений обліковий запис не має доступу до цього чату.",
   extraction_unavailable: "Не вдалося отримати дані розпізнавання.", review_not_found: "Запис для перевірки не знайдено.",
+  extraction_in_progress: "Чек уже стоїть у черзі або розпізнається.",
+  extraction_not_found: "Для цього чека ще немає попереднього результату розпізнавання.",
+  duplicate_not_reprocessable: "Точний дублікат зображення не можна обробити повторно.",
   project_not_found: "Проєкт не знайдено.", duplicate_target_required: "Оберіть чек, з яким пов’язаний дублікат.",
 };
 
@@ -473,12 +479,33 @@ function App() {
   React.useEffect(() => {
     if (extractions.some((item) => ["queued", "processing", "retry_wait"].includes(item.extraction_status))) {
       const timer = window.setInterval(() => {
-        void refreshExtractions().catch(() => undefined);
+        void refreshExtractions().then(refreshProjectSummaries).catch(() => undefined);
         void refreshReviewQueue().catch(() => undefined);
       }, 4000);
       return () => window.clearInterval(timer);
     }
-  }, [extractions, refreshExtractions, refreshReviewQueue]);
+  }, [extractions, refreshExtractions, refreshReviewQueue, refreshProjectSummaries]);
+
+  const activeReviewMediaId = reviewDetail && ["queued", "processing", "retry_wait"].includes(reviewDetail.extraction_status)
+    ? reviewDetail.media_id : null;
+  React.useEffect(() => {
+    if (activeReviewMediaId === null) return;
+    const timer = window.setInterval(() => {
+      void api<ReviewDetail>(`/api/v1/receipts/${activeReviewMediaId}`).then((result) => {
+        setReviewDetail(result);
+        if (!["queued", "processing", "retry_wait"].includes(result.extraction_status)) {
+          setReviewDraft({
+            payable_total: result.review.payable_total ?? "", currency: result.review.currency ?? "",
+            receipt_date: result.review.receipt_date ?? "", document_type: result.review.document_type ?? "unknown",
+            payment_mark: result.review.payment_mark ?? "unknown",
+            project_id: result.review.project_id ? String(result.review.project_id) : "",
+          });
+          void Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]);
+        }
+      }).catch(() => undefined);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [activeReviewMediaId, refreshReviewQueue, refreshProjectData, refreshProjectSummaries, refreshSelectedProjectReceipts]);
 
   React.useEffect(() => {
     if (!unassignedMessages.some((item) => item.analysis_state === "processing")) return;
@@ -862,6 +889,16 @@ function App() {
     });
   }
 
+  function reprocessReceipt() {
+    if (!reviewDetail) return;
+    void act(async () => {
+      const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}/reprocess`, { method: "POST", body: "{}" }, csrfToken);
+      applyReviewResponse(result);
+      await Promise.all([refreshExtractions(), refreshReviewQueue()]);
+      setMessage("Чек повторно надіслано до AI на розпізнавання.");
+    });
+  }
+
   function confirmReview() {
     if (!reviewDetail) return;
     void act(async () => {
@@ -963,6 +1000,8 @@ function App() {
             {reviewDetail.extraction.payable_total && !reviewDetail.review.currency && <p className="model-candidate">Суму розпізнано, але валюту не визначено. Для підсумків за проєктом потрібна валюта.</p>}
             {reviewDetail.extraction.model && <div className="extraction-provenance">Модель {reviewDetail.extraction.model} · версія запиту {reviewDetail.extraction.prompt_version} · SHA-256 зображення: {reviewDetail.image_sha256}</div>}
             {(reviewDetail.extraction.evidence_text || reviewDetail.extraction.printed_project_label) && <div className="model-output">{reviewDetail.extraction.evidence_text && <p>Дані з чека: {reviewDetail.extraction.evidence_text}</p>}{reviewDetail.extraction.printed_project_label && <p>Підпис проєкту на чеку: {reviewDetail.extraction.printed_project_label}</p>}</div>}
+            {reviewStateLabel(reviewDetail.review.status, reviewDetail.extraction_status, reviewDetail.review.payable_total, reviewDetail.review.currency, reviewDetail.review.confirmation_source) === "Потрібно перевірити суму" && <div className="model-candidate"><p>Суму не вдалося надійно визначити. Можна попросити AI ще раз перевірити зображення.</p><button className="button button-secondary" type="button" onClick={reprocessReceipt} disabled={busy}>Надіслати до AI ще раз</button></div>}
+            {reviewDetail.extraction.receipt_breakdown.length > 1 && <div className="model-output"><strong>Окремі чеки на фото ({reviewDetail.extraction.receipt_breakdown.length})</strong>{reviewDetail.extraction.receipt_breakdown.map((receipt, index) => <p key={index}>Чек {index + 1}: {receipt.payable_total && receipt.currency ? `${receipt.currency} ${receipt.payable_total}` : `суму не вдалося підтвердити${receipt.amount_candidate ? ` (кандидат: ${receipt.amount_candidate})` : ""}`} · {receipt.evidence_text}</p>)}{reviewDetail.extraction.payable_total && <p><strong>Сума разом: {reviewDetail.extraction.currency} {reviewDetail.extraction.payable_total}</strong></p>}</div>}
             <form className="review-form" onSubmit={(event) => { event.preventDefault(); saveReview(); }}>
               <label>Сума до сплати<input type="number" min="0" step="0.0001" value={reviewDraft.payable_total} onChange={(event) => setReviewDraft({ ...reviewDraft, payable_total: event.target.value })} placeholder="Суму не вказано" /></label>
               <label>Валюта<input value={reviewDraft.currency} onChange={(event) => setReviewDraft({ ...reviewDraft, currency: event.target.value.toUpperCase() })} maxLength={3} placeholder="UAH" /></label>
@@ -1092,6 +1131,7 @@ function App() {
           return <article className="project-summary-card" key={summary.project_id}>
           <div className="project-summary-title"><h3>{summary.project_name}</h3><small>Створено: {summary.created_at ? localDate(summary.created_at) : "дата невідома"}</small></div>
           <button className="project-summary-open" type="button" aria-expanded={selectedProjectId === summary.project_id} onClick={() => void openProject(summary.project_id)}><strong>{quantity(receiptsCount, "чек", "чеки", "чеків")}</strong><span>Сума: {formatUAH(totalUAH)}</span><small>{selectedProjectId === summary.project_id ? "Згорнути чеки ↑" : "Переглянути чеки ↓"}</small></button>
+          {summary.amount_check_count > 0 && <div className="project-review-warning" role="status"><span>⚠ {quantity(summary.amount_check_count, "чек потребує перевірки суми", "чеки потребують перевірки суми", "чеків потребують перевірки суми")}</span><button type="button" onClick={() => { if (selectedProjectId !== summary.project_id) void openProject(summary.project_id); }}>Переглянути</button></div>}
           {selectedProjectId === summary.project_id && <div className="project-accordion" aria-label={`Чеки проєкту ${summary.project_name}`}>
             <div className="project-accordion-heading"><strong>Чеки проєкту</strong><div className="action-row"><button className="button button-secondary" onClick={() => void act(() => archiveProject(summary.project_id))} disabled={busy}>Архівувати проєкт</button><button className="button button-danger-quiet" onClick={() => void removeProject(summary.project_id, summary.project_name)} disabled={busy}>Видалити проєкт</button></div></div>
             <form className="project-receipt-filters" onSubmit={applyProjectReceiptFilters}>
@@ -1106,7 +1146,7 @@ function App() {
               return <article className="project-receipt-row" key={receipt.source_type === "image" ? `image-${receipt.media_id}` : `text-${receipt.text_receipt_id}`}>
                 <div className="project-receipt-copy">
                   <strong>{title}</strong>
-                  <span className={`state-tag ${receipt.status === "confirmed" ? "good" : ""}`}>{labelFor(receipt.status)}</span>
+                  <span className={`state-tag ${receipt.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(receipt.status, receipt.extraction_status, receipt.payable_total, receipt.currency)}</span>
                   <small>Дата на чеку: {receipt.receipt_date ?? "не визначена"}</small>
                   <small>Повідомлення {receipt.message_id} · {localDate(receipt.sent_at)}{receipt.sender_id ? ` · Автор ID ${receipt.sender_id}` : ""}</small>
                   {receipt.source_type === "text" && receipt.source_text && <span>Текст Telegram: {receipt.source_text}</span>}
@@ -1228,7 +1268,7 @@ function App() {
         <div className="album-section-heading"><div><p className="eyebrow">Обробка зображень</p><h2>Розпізнавання чеків</h2><p>Розпізнані дані не підтверджені. Відсутні або сумнівні суми можна виправити.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(async () => { await refreshExtractions(); await refreshReviewQueue(); })}>{busy ? "Оновлення…" : "Оновити"}</button></div>
         {extractions.length === 0 ? <div className="empty-callout">Немає зображень чеків у черзі на розпізнавання.</div> : <div className="extraction-list">{extractions.map((item) => <article className="extraction-card" key={item.media_id}>
           <div className="extraction-card-heading"><div><span className="saved-label">Зображення · повідомлення {item.message_id}</span><h3>{item.payable_total && item.currency ? `${item.currency} ${item.payable_total}` : "Суму потрібно перевірити"}</h3></div><span className={`state-tag ${item.extraction_status === "extracted" ? "good" : ""}`}>{labelFor(item.extraction_status)}</span></div>
-          {item.extraction_status === "extracted" ? <div className="extraction-fields"><span>Документ: {labelFor(item.document_type)}</span><span>Дата: {item.receipt_date ?? "не знайдено"}</span><span>Оплата: {labelFor(item.payment_mark)}</span><span>Тип суми: {labelFor(item.amount_role)} · впевненість: {labelFor(item.amount_confidence)}</span>{item.amount_candidate && !item.payable_total && <span>Непідтверджена сума: {item.amount_candidate}</span>}{item.printed_project_label && <span>Підпис проєкту на чеку: {item.printed_project_label}</span>}{item.uncertainty_reason && <span>Примітка: {item.uncertainty_reason}</span>}{item.evidence_text && <p>{item.evidence_text}</p>}<small>Модель {item.model} · версія запиту {item.prompt_version} · не підтверджено</small></div> : <div className="extraction-fields"><span>Зображення: {labelFor(item.download_state)}</span>{item.attempt_count > 0 && <span>Спроби: {item.attempt_count}</span>}{item.last_error_code && <span className="poll-error">Остання помилка: {errorMessages[item.last_error_code] ?? "Помилка обробки"}</span>}</div>}
+          {item.extraction_status === "extracted" ? <div className="extraction-fields">{item.receipt_breakdown.length > 1 && <><strong>Чеків на фото: {item.receipt_breakdown.length}</strong>{item.receipt_breakdown.map((receipt, index) => <span key={index}>Чек {index + 1}: {receipt.payable_total && receipt.currency ? `${receipt.currency} ${receipt.payable_total}` : "суму потрібно перевірити"}</span>)}</>}<span>Документ: {labelFor(item.document_type)}</span><span>Дата: {item.receipt_date ?? "не знайдено"}</span><span>Оплата: {labelFor(item.payment_mark)}</span><span>Тип суми: {labelFor(item.amount_role)} · впевненість: {labelFor(item.amount_confidence)}</span>{item.amount_candidate && !item.payable_total && <span>Непідтверджена сума: {item.amount_candidate}</span>}{item.printed_project_label && <span>Підпис проєкту на чеку: {item.printed_project_label}</span>}{item.uncertainty_reason && <span>Примітка: {item.uncertainty_reason}</span>}{item.evidence_text && <p>{item.evidence_text}</p>}<small>Модель {item.model} · версія запиту {item.prompt_version} · не підтверджено</small></div> : <div className="extraction-fields"><span>Зображення: {labelFor(item.download_state)}</span>{item.attempt_count > 0 && <span>Спроби: {item.attempt_count}</span>}{item.last_error_code && <span className="poll-error">Остання помилка: {errorMessages[item.last_error_code] ?? "Помилка обробки"}</span>}</div>}
         </article>)}</div>}
       </section>}
       </div>

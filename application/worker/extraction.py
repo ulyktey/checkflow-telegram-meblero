@@ -79,7 +79,7 @@ def _process_job(job: dict[str, Any]) -> None:
             }
         ],
         text={"format": {"type": "json_schema", "name": "receipt_extraction_v1", "strict": True, "schema": OUTPUT_SCHEMA}},
-        max_output_tokens=1200,
+        max_output_tokens=3000,
         store=False,
     )
     try:
