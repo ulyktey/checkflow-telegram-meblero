@@ -257,6 +257,9 @@ h1 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
 .project-receipt-copy { flex: 1; min-width: 0; }
 .project-receipt-copy > span { overflow-wrap: anywhere; }
 .project-receipt-copy .state-tag { justify-self: start; }
+.project-subreceipts { display: grid; gap: 4px; margin: 3px 0 2px 10px; padding: 8px 10px; border-left: 3px solid #b6c7e4; border-radius: 0 8px 8px 0; background: #f5f8fc; }
+.project-receipt-copy .project-subreceipts strong { color: #586780; font-size: 11px; }
+.project-receipt-copy .project-subreceipts span { color: #6b7890; font-size: 11px; }
 .project-receipt-actions { display: flex !important; flex: 0 0 auto; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px !important; }
 .project-receipt-row strong { color: #35425a; font-size: 13px; }
 .project-receipt-row span { color: #778399; font-size: 11px; }

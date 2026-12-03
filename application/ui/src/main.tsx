@@ -27,7 +27,8 @@ type ReceiptAlbum = {
   messages: AlbumMessage[];
 };
 type Project = { id: number; name: string; created_from: string; created_at: string; receipt_count: number; is_archived: boolean };
-type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; source_type: "image" | "text"; source_text: string | null; message_id: number; sent_at: string; sender_id: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string };
+type ProjectSubreceipt = { receipt_date: string | null; amount_candidate: string | null; amount_role: string; amount_confidence: string; payable_total: string | null; currency: string | null; evidence_text: string };
+type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; source_type: "image" | "text"; source_text: string | null; message_id: number; sent_at: string; sender_id: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string; receipt_breakdown: ProjectSubreceipt[] };
 type AppView = "settings" | "inbox" | "projects" | "review" | "export";
 type ProjectSummary = {
   project_id: number; project_name: string; created_at: string | null; amount_check_count: number;
@@ -1148,6 +1149,7 @@ function App() {
                   <strong>{title}</strong>
                   <span className={`state-tag ${receipt.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(receipt.status, receipt.extraction_status, receipt.payable_total, receipt.currency)}</span>
                   <small>Дата на чеку: {receipt.receipt_date ?? "не визначена"}</small>
+                  {receipt.receipt_breakdown.length > 1 && <div className="project-subreceipts"><strong>Підчеки цього чека ({receipt.receipt_breakdown.length})</strong>{receipt.receipt_breakdown.map((subreceipt, subIndex) => <span key={subIndex}>Підчек {subIndex + 1}: {subreceipt.payable_total ? `${subreceipt.currency ?? receipt.currency ?? "UAH"} ${subreceipt.payable_total}` : subreceipt.amount_candidate ? `потрібно перевірити суму ${subreceipt.amount_candidate}` : "суму не визначено"}</span>)}</div>}
                   <small>Повідомлення {receipt.message_id} · {localDate(receipt.sent_at)}{receipt.sender_id ? ` · Автор ID ${receipt.sender_id}` : ""}</small>
                   {receipt.source_type === "text" && receipt.source_text && <span>Текст Telegram: {receipt.source_text}</span>}
                 </div>

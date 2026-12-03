@@ -180,6 +180,7 @@ def list_project_receipts(
                               END AS status,
                               COALESCE(review.payment_mark, extraction.payment_mark) AS payment_mark,
                               media.download_state, job.status AS job_status, extraction.extraction_model,
+                              extraction.receipt_breakdown,
                               COALESCE(review.project_id, media.project_id) AS project_id,
                               message.text AS source_text
                        FROM media_files media
@@ -200,6 +201,7 @@ def list_project_receipts(
                               receipt.payable_total, receipt.currency, receipt.status,
                               receipt.payment_mark, 'none'::TEXT AS download_state,
                               'completed'::TEXT AS job_status, NULL::TEXT AS extraction_model,
+                              '[]'::JSONB AS receipt_breakdown,
                               receipt.project_id, message.text AS source_text
                        FROM text_receipts receipt
                        JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
@@ -230,7 +232,8 @@ def list_project_receipts(
          "download_state": row["download_state"],
          "extraction_status": row["job_status"] if row["job_status"] in {"queued", "processing", "retry_wait"}
              else ("extracted" if row["source_type"] == "image" and row["extraction_model"] else
-                   ("extracted" if row["source_type"] == "text" else row["job_status"] or row["download_state"]))}
+                   ("extracted" if row["source_type"] == "text" else row["job_status"] or row["download_state"])),
+         "receipt_breakdown": row["receipt_breakdown"] or []}
         for row in rows
     ]
 
