@@ -210,20 +210,6 @@ def list_project_receipts(
                        FROM text_receipts receipt
                        JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
                        WHERE receipt.project_id = :project_id
-                       UNION ALL
-                       SELECT NULL::BIGINT AS media_id, NULL::BIGINT AS text_receipt_id,
-                              payment.id AS client_payment_id,
-                              payment.payment_kind,
-                              payment.id AS sort_id, 'client_payment'::TEXT AS source_type,
-                              message.message_id, message.sent_at, message.sender_id, payment.payment_date AS receipt_date,
-                              payment.amount AS payable_total, payment.currency, payment.status,
-                              NULL::TEXT AS payment_mark, 'none'::TEXT AS download_state,
-                              'completed'::TEXT AS job_status, NULL::TEXT AS extraction_model,
-                              '[]'::JSONB AS receipt_breakdown,
-                              payment.project_id, message.text AS source_text
-                       FROM client_payments payment
-                       JOIN telegram_messages message ON message.id = payment.telegram_message_row_id
-                       WHERE payment.project_id = :project_id
                    ) receipts
                    WHERE (CAST(:date_from AS DATE) IS NULL OR
                           CASE WHEN :date_basis = 'receipt' THEN receipt_date
@@ -231,11 +217,36 @@ def list_project_receipts(
                      AND (CAST(:date_to AS DATE) IS NULL OR
                           CASE WHEN :date_basis = 'receipt' THEN receipt_date
                                ELSE (sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END <= CAST(:date_to AS DATE))
-                   ORDER BY sent_at DESC, sort_id DESC LIMIT :limit OFFSET :offset"""
+                   ORDER BY sent_at DESC, sort_id DESC LIMIT :fetch_limit OFFSET 0"""
             ),
             {"project_id": project_id, "date_from": date_from, "date_to": date_to, "date_basis": date_basis,
-             "limit": max(1, min(limit, 501)), "offset": max(0, offset)},
+             "fetch_limit": max(1, min(limit, 501) + max(0, offset))},
         ).mappings().all()
+        payment_rows = connection.execute(
+            text("""SELECT NULL::BIGINT AS media_id, NULL::BIGINT AS text_receipt_id,
+                          payment.id AS client_payment_id, payment.payment_kind,
+                          payment.id AS sort_id, 'client_payment'::TEXT AS source_type,
+                          message.message_id, message.sent_at, message.sender_id,
+                          payment.payment_date AS receipt_date, payment.amount AS payable_total,
+                          payment.currency, payment.status, NULL::TEXT AS payment_mark,
+                          'none'::TEXT AS download_state, 'completed'::TEXT AS job_status,
+                          NULL::TEXT AS extraction_model, '[]'::JSONB AS receipt_breakdown,
+                          payment.project_id, message.text AS source_text
+                   FROM client_payments payment
+                   JOIN telegram_messages message ON message.id = payment.telegram_message_row_id
+                   WHERE payment.project_id = :project_id
+                     AND (CAST(:date_from AS DATE) IS NULL OR
+                          CASE WHEN :date_basis = 'receipt' THEN payment.payment_date
+                               ELSE (message.sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END >= CAST(:date_from AS DATE))
+                     AND (CAST(:date_to AS DATE) IS NULL OR
+                          CASE WHEN :date_basis = 'receipt' THEN payment.payment_date
+                               ELSE (message.sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END <= CAST(:date_to AS DATE))
+                   ORDER BY message.sent_at DESC, payment.id DESC LIMIT :fetch_limit"""),
+            {"project_id": project_id, "date_from": date_from, "date_to": date_to, "date_basis": date_basis,
+             "fetch_limit": max(1, min(limit, 501) + max(0, offset))},
+        ).mappings().all()
+        rows = sorted([*rows, *payment_rows], key=lambda row: (row["sent_at"], row["sort_id"]), reverse=True)
+        rows = rows[max(0, offset):max(0, offset) + max(1, min(limit, 501))]
     return [
         {"media_id": int(row["media_id"]) if row["media_id"] is not None else None,
          "text_receipt_id": int(row["text_receipt_id"]) if row["text_receipt_id"] is not None else None,
