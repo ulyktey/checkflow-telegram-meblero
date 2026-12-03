@@ -4,5 +4,5 @@ ALTER TABLE receipt_review_events
 ALTER TABLE receipt_review_events
     ADD CONSTRAINT receipt_review_events_action_check CHECK (
         action IN ('correction_saved', 'confirmed', 'rejected', 'marked_possible_duplicate',
-                   'duplicate_resolved', 'reprocessing_requested')
+                   'duplicate_resolved', 'auto_confirmed', 'reprocessing_requested')
     );
