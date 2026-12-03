@@ -13,11 +13,13 @@ from starlette.concurrency import run_in_threadpool
 from shared.project_store import (
     ProjectStoreError,
     assign_media_project,
+    assign_text_message_as_client_payment,
     assign_text_message_to_project,
     create_project,
     delete_project,
     delete_unassigned_media,
     delete_text_receipt,
+    delete_client_payment,
     delete_unassigned_text_message,
     ignore_text_message,
     list_projects,
@@ -25,6 +27,7 @@ from shared.project_store import (
     list_unassigned_media,
     list_unassigned_text_messages,
     reassign_text_receipt_project,
+    reassign_client_payment_project,
     rename_project,
     set_project_archived,
 )
@@ -56,6 +59,13 @@ class TextReceiptProjectInput(BaseModel):
     model_config = {"extra": "forbid"}
     project_id: int
 
+
+class ClientPaymentInput(BaseModel):
+    model_config = {"extra": "forbid"}
+    project_id: int | None = None
+    project_name: str | None = Field(default=None, min_length=1, max_length=120)
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    payment_kind: str = Field(default="client_payment", pattern="^(advance|client_payment)$")
 
 @router.get("/projects")
 async def projects() -> Any:
@@ -185,6 +195,30 @@ async def add_text_receipt_route(message_row_id: int, payload: TextReceiptInput)
         assign_text_message_to_project, "Could not add the Telegram message as a receipt.",
         "text_receipt", message_row_id, payload.project_id, payload.payable_total, payload.receipt_date,
     )
+
+
+@router.post("/messages/{message_row_id}/client-payment", status_code=201)
+async def add_client_payment_route(message_row_id: int, payload: ClientPaymentInput) -> Any:
+    return await _call(
+        assign_text_message_as_client_payment, "Could not add the Telegram message as client payment.",
+        "client_payment", message_row_id, payload.project_id, payload.amount, payload.payment_kind, payload.project_name,
+    )
+
+
+@router.put("/client-payments/{payment_id}/project")
+async def reassign_client_payment_route(payment_id: int, payload: TextReceiptProjectInput) -> Any:
+    return await _call(
+        reassign_client_payment_project, "Could not move client payment to another project.",
+        "client_payment", payment_id, payload.project_id,
+    )
+
+
+@router.delete("/client-payments/{payment_id}")
+async def delete_client_payment_route(payment_id: int) -> Any:
+    result = await _call(delete_client_payment, "Could not delete client payment.", "result", payment_id)
+    if isinstance(result, JSONResponse):
+        return result
+    return {"schema_version": "1", "deleted": True}
 
 
 @router.put("/text-receipts/{text_receipt_id}/project")

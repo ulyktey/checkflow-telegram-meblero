@@ -77,12 +77,15 @@ def save_text_analysis(message_id: int, output: dict[str, Any], model: str) -> b
         confidence = output["confidence"]
         amount_evidence = output["amount_evidence"]
         project_evidence = output["project_evidence"]
-        auto_add = bool(
-            classification == "expense" and confidence == "high" and amount is not None and amount > 0
+        client_payment_kind = output.get("client_payment_kind")
+        evidence_is_literal = bool(
+            confidence == "high" and amount is not None and amount > 0
             and _amount_evidence_matches(amount, amount_evidence)
             and project_label and _evidence_matches(message["text"], project_evidence)
             and normalize_project_label(project_label) == normalize_project_label(project_evidence)
         )
+        auto_add_expense = classification == "expense" and evidence_is_literal
+        auto_add_client_payment = classification == "client_payment" and evidence_is_literal and client_payment_kind in {"advance", "client_payment"}
 
         connection.execute(
             text(
@@ -90,32 +93,47 @@ def save_text_analysis(message_id: int, output: dict[str, Any], model: str) -> b
                        confidence = :confidence, amount_candidate = :amount,
                        amount_evidence = :amount_evidence, project_label = :project_label,
                        project_evidence = :project_evidence, payment_mark = :payment_mark,
+                       client_payment_kind = :client_payment_kind,
                        evidence_text = :evidence, model = :model, error_code = NULL,
                        analyzed_at = now(), lease_expires_at = NULL, retry_at = NULL, updated_at = now()
                    WHERE telegram_message_row_id = :id"""),
             {"id": message_id, "classification": classification, "confidence": confidence,
              "amount": amount, "amount_evidence": amount_evidence, "project_label": project_label,
              "project_evidence": project_evidence, "payment_mark": output["payment_mark"],
+             "client_payment_kind": client_payment_kind,
              "evidence": output["evidence_text"], "model": model},
         )
 
-        if auto_add:
+        if auto_add_expense or auto_add_client_payment:
             project_id = _find_or_create_project(connection, project_label)
             if project_id is not None:
+                if auto_add_expense:
+                    connection.execute(
+                        text(
+                            """INSERT INTO text_receipts
+                                   (telegram_message_row_id, project_id, payable_total, currency, receipt_date,
+                                    status, payment_mark)
+                               VALUES (:message_id, :project_id, :amount, 'UAH', :receipt_date,
+                                       'confirmed', :payment_mark)
+                               ON CONFLICT (telegram_message_row_id) DO NOTHING"""),
+                        {"message_id": message_id, "project_id": project_id, "amount": amount,
+                         "receipt_date": message["sent_at"].date(), "payment_mark": output["payment_mark"]},
+                    )
+                    triage_status = "added_as_receipt"
+                else:
+                    connection.execute(
+                        text(
+                            """INSERT INTO client_payments
+                                   (telegram_message_row_id, project_id, amount, currency, payment_kind, payment_date)
+                               VALUES (:message_id, :project_id, :amount, 'UAH', :payment_kind, :payment_date)
+                               ON CONFLICT (telegram_message_row_id) DO NOTHING"""),
+                        {"message_id": message_id, "project_id": project_id, "amount": amount,
+                         "payment_kind": client_payment_kind, "payment_date": message["sent_at"].date()},
+                    )
+                    triage_status = "added_as_client_payment"
                 connection.execute(
-                    text(
-                        """INSERT INTO text_receipts
-                               (telegram_message_row_id, project_id, payable_total, currency, receipt_date,
-                                status, payment_mark)
-                           VALUES (:message_id, :project_id, :amount, 'UAH', :receipt_date,
-                                   'confirmed', :payment_mark)
-                           ON CONFLICT (telegram_message_row_id) DO NOTHING"""),
-                    {"message_id": message_id, "project_id": project_id, "amount": amount,
-                     "receipt_date": message["sent_at"].date(), "payment_mark": output["payment_mark"]},
-                )
-                connection.execute(
-                    text("UPDATE telegram_messages SET triage_status = 'added_as_receipt', updated_at = now() WHERE id = :id"),
-                    {"id": message_id},
+                    text("UPDATE telegram_messages SET triage_status = :status, updated_at = now() WHERE id = :id"),
+                    {"id": message_id, "status": triage_status},
                 )
                 return True
 

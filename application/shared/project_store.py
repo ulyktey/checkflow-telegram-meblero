@@ -164,6 +164,8 @@ def list_project_receipts(
             text(
                 """SELECT * FROM (
                        SELECT media.id AS media_id, NULL::BIGINT AS text_receipt_id,
+                              NULL::BIGINT AS client_payment_id,
+                              NULL::TEXT AS payment_kind,
                               media.id AS sort_id, 'image'::TEXT AS source_type,
                               message.message_id, message.sent_at, message.sender_id,
                               COALESCE(review.receipt_date, extraction.receipt_date) AS receipt_date,
@@ -196,6 +198,8 @@ def list_project_receipts(
                        WHERE COALESCE(review.project_id, media.project_id) = :project_id
                        UNION ALL
                        SELECT NULL::BIGINT AS media_id, receipt.id AS text_receipt_id,
+                              NULL::BIGINT AS client_payment_id,
+                              NULL::TEXT AS payment_kind,
                               receipt.id AS sort_id, 'text'::TEXT AS source_type,
                               message.message_id, message.sent_at, message.sender_id, receipt.receipt_date,
                               receipt.payable_total, receipt.currency, receipt.status,
@@ -206,6 +210,20 @@ def list_project_receipts(
                        FROM text_receipts receipt
                        JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
                        WHERE receipt.project_id = :project_id
+                       UNION ALL
+                       SELECT NULL::BIGINT AS media_id, NULL::BIGINT AS text_receipt_id,
+                              payment.id AS client_payment_id,
+                              payment.payment_kind,
+                              payment.id AS sort_id, 'client_payment'::TEXT AS source_type,
+                              message.message_id, message.sent_at, message.sender_id, payment.payment_date AS receipt_date,
+                              payment.amount AS payable_total, payment.currency, payment.status,
+                              NULL::TEXT AS payment_mark, 'none'::TEXT AS download_state,
+                              'completed'::TEXT AS job_status, NULL::TEXT AS extraction_model,
+                              '[]'::JSONB AS receipt_breakdown,
+                              payment.project_id, message.text AS source_text
+                       FROM client_payments payment
+                       JOIN telegram_messages message ON message.id = payment.telegram_message_row_id
+                       WHERE payment.project_id = :project_id
                    ) receipts
                    WHERE (CAST(:date_from AS DATE) IS NULL OR
                           CASE WHEN :date_basis = 'receipt' THEN receipt_date
@@ -221,6 +239,8 @@ def list_project_receipts(
     return [
         {"media_id": int(row["media_id"]) if row["media_id"] is not None else None,
          "text_receipt_id": int(row["text_receipt_id"]) if row["text_receipt_id"] is not None else None,
+         "client_payment_id": int(row["client_payment_id"]) if row["client_payment_id"] is not None else None,
+         "payment_kind": row["payment_kind"],
          "source_type": row["source_type"], "source_text": row["source_text"],
          "message_id": int(row["message_id"]),
          "sent_at": row["sent_at"].isoformat(),
@@ -283,6 +303,7 @@ def delete_project(project_id: int) -> dict[str, Any]:
     storage_keys: list[str] = []
     freed_bytes = 0
     deleted_text_receipts = 0
+    deleted_client_payments = 0
     deleted_source_messages = 0
     with engine.begin() as connection:
         if not connection.execute(text("SELECT 1 FROM projects WHERE id = :id FOR UPDATE"), {"id": project_id}).first():
@@ -303,7 +324,9 @@ def delete_project(project_id: int) -> dict[str, Any]:
                    LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
                    WHERE COALESCE(review.project_id, media.project_id) = :id
                       OR EXISTS (SELECT 1 FROM text_receipts receipt
-                                 WHERE receipt.telegram_message_row_id = message.id AND receipt.project_id = :id)"""),
+                                 WHERE receipt.telegram_message_row_id = message.id AND receipt.project_id = :id)
+                      OR EXISTS (SELECT 1 FROM client_payments payment
+                                 WHERE payment.telegram_message_row_id = message.id AND payment.project_id = :id)"""),
             {"id": project_id},
         ).all()]
         if media_ids:
@@ -316,6 +339,9 @@ def delete_project(project_id: int) -> dict[str, Any]:
         deleted_text_receipts = connection.execute(
             text("DELETE FROM text_receipts WHERE project_id = :id"), {"id": project_id}
         ).rowcount or 0
+        deleted_client_payments = connection.execute(
+            text("DELETE FROM client_payments WHERE project_id = :id"), {"id": project_id}
+        ).rowcount or 0
         if source_message_ids:
             deletable_messages = connection.execute(
                 text("""SELECT message.id, message.connection_id, message.chat_id, message.message_id
@@ -323,6 +349,7 @@ def delete_project(project_id: int) -> dict[str, Any]:
                        WHERE message.id = ANY(:ids)
                          AND NOT EXISTS (SELECT 1 FROM media_files media WHERE media.telegram_message_id = message.id)
                          AND NOT EXISTS (SELECT 1 FROM text_receipts receipt WHERE receipt.telegram_message_row_id = message.id)
+                         AND NOT EXISTS (SELECT 1 FROM client_payments payment WHERE payment.telegram_message_row_id = message.id)
                        FOR UPDATE"""),
                 {"ids": source_message_ids},
             ).mappings().all()
@@ -363,7 +390,9 @@ def delete_project(project_id: int) -> dict[str, Any]:
             cleanup_failed_files += 1
             logger.warning("Could not remove receipt media for deleted project %s (%s)", project_id, type(exc).__name__)
     return {"id": int(row["id"]), "name": row["name"], "deleted_image_receipts": len(media_ids),
-            "deleted_text_receipts": int(deleted_text_receipts), "deleted_source_messages": int(deleted_source_messages),
+            "deleted_text_receipts": int(deleted_text_receipts),
+            "deleted_client_payments": int(deleted_client_payments),
+            "deleted_source_messages": int(deleted_source_messages),
             "deleted_files": deleted_files,
             "cleanup_failed_files": cleanup_failed_files, "freed_bytes": freed_bytes}
 
@@ -438,7 +467,7 @@ def list_unassigned_text_messages(limit: int = 100, offset: int = 0) -> list[dic
                 """SELECT message.id AS message_row_id, message.message_id, message.sent_at, message.sender_id, message.text,
                           analysis.state AS analysis_state, analysis.classification,
                           analysis.confidence, analysis.amount_candidate, analysis.project_label,
-                          analysis.evidence_text, analysis.error_code
+                          analysis.evidence_text, analysis.error_code, analysis.client_payment_kind
                    FROM telegram_messages message
                    LEFT JOIN text_message_analyses analysis ON analysis.telegram_message_row_id = message.id
                    WHERE message.connection_id = 1 AND message.triage_status = 'pending'
@@ -464,6 +493,7 @@ def list_unassigned_text_messages(limit: int = 100, offset: int = 0) -> list[dic
          "analysis_state": row["analysis_state"], "classification": row["classification"],
          "confidence": row["confidence"],
          "suggested_amount": str(row["amount_candidate"]) if row["amount_candidate"] is not None else None,
+         "suggested_payment_kind": row["client_payment_kind"],
          "suggested_project": row["project_label"], "analysis_evidence": row["evidence_text"],
          "analysis_error_code": row["error_code"]}
         for row in rows
@@ -516,6 +546,103 @@ def assign_text_message_to_project(
             {"id": message_row_id},
         )
     return {"id": int(row["id"]), "project_id": project_id, "payable_total": str(amount), "currency": "UAH"}
+
+
+def assign_text_message_as_client_payment(
+    message_row_id: int, project_id: int | None, amount: Decimal, payment_kind: str = "client_payment",
+    project_name: str | None = None,
+) -> dict[str, Any]:
+    normalized_amount = Decimal(str(amount))
+    if not normalized_amount.is_finite() or normalized_amount <= 0:
+        raise ProjectStoreError("invalid_client_payment_amount", 422)
+    if payment_kind not in {"advance", "client_payment"}:
+        raise ProjectStoreError("invalid_client_payment_kind", 422)
+    with engine.begin() as connection:
+        if project_id is None:
+            name = " ".join((project_name or "").split())
+            normalized = normalize_project_label(name)
+            if not normalized or len(name) > 120:
+                raise ProjectStoreError("project_required", 422)
+            connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:label, 0))"), {"label": normalized})
+            existing = connection.execute(
+                text("SELECT id, is_archived FROM projects WHERE normalized_name = :label"), {"label": normalized}
+            ).mappings().first()
+            if existing and existing["is_archived"]:
+                raise ProjectStoreError("project_archived", 409)
+            if existing:
+                project_id = int(existing["id"])
+            else:
+                project_id = int(connection.execute(
+                    text("INSERT INTO projects (name, normalized_name, created_from) VALUES (:name, :label, 'telegram_text') RETURNING id"),
+                    {"name": name, "label": normalized},
+                ).scalar_one())
+        project = connection.execute(
+            text("SELECT is_archived FROM projects WHERE id = :id"), {"id": project_id}
+        ).first()
+        if not project:
+            raise ProjectStoreError("project_not_found", 404)
+        if project[0]:
+            raise ProjectStoreError("project_archived", 409)
+        message = connection.execute(
+            text("""SELECT sent_at FROM telegram_messages
+                   WHERE id = :id AND connection_id = 1 AND triage_status = 'pending'
+                     AND album_id IS NULL AND text IS NOT NULL AND btrim(text) <> ''
+                     AND NOT EXISTS (SELECT 1 FROM media_files WHERE telegram_message_id = telegram_messages.id)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM telegram_albums album
+                         WHERE album.connection_id = telegram_messages.connection_id
+                           AND album.chat_id = telegram_messages.chat_id
+                           AND album.label_evidence @> jsonb_build_array(
+                               jsonb_build_object('message_id', telegram_messages.message_id)
+                           )
+                     )
+                   FOR UPDATE"""),
+            {"id": message_row_id},
+        ).first()
+        if not message:
+            raise ProjectStoreError("text_message_not_found", 404)
+        row = connection.execute(
+            text("""INSERT INTO client_payments
+                       (telegram_message_row_id, project_id, amount, currency, payment_kind, payment_date)
+                   VALUES (:message_id, :project_id, :amount, 'UAH', :payment_kind, :payment_date)
+                   RETURNING id"""),
+            {"message_id": message_row_id, "project_id": project_id, "amount": normalized_amount,
+             "payment_kind": payment_kind, "payment_date": message[0].date()},
+        ).mappings().one()
+        connection.execute(
+            text("UPDATE telegram_messages SET triage_status = 'added_as_client_payment', updated_at = now() WHERE id = :id"),
+            {"id": message_row_id},
+        )
+    return {"id": int(row["id"]), "project_id": project_id,
+            "amount": str(normalized_amount), "currency": "UAH", "payment_kind": payment_kind}
+
+
+def reassign_client_payment_project(payment_id: int, project_id: int) -> dict[str, Any]:
+    with engine.begin() as connection:
+        project = connection.execute(
+            text("SELECT is_archived FROM projects WHERE id = :id"), {"id": project_id}
+        ).first()
+        if not project:
+            raise ProjectStoreError("project_not_found", 404)
+        if project[0]:
+            raise ProjectStoreError("project_archived", 409)
+        row = connection.execute(
+            text("""UPDATE client_payments SET project_id = :project_id, updated_at = now()
+                   WHERE id = :id RETURNING id, project_id"""),
+            {"id": payment_id, "project_id": project_id},
+        ).mappings().first()
+        if not row:
+            raise ProjectStoreError("client_payment_not_found", 404)
+    return {"id": int(row["id"]), "project_id": int(row["project_id"])}
+
+
+def delete_client_payment(payment_id: int) -> None:
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("DELETE FROM client_payments WHERE id = :id RETURNING id"), {"id": payment_id}
+        ).first()
+        if not row:
+            raise ProjectStoreError("client_payment_not_found", 404)
 
 
 def reassign_text_receipt_project(text_receipt_id: int, project_id: int) -> dict[str, Any]:

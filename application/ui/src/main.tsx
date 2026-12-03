@@ -28,12 +28,13 @@ type ReceiptAlbum = {
 };
 type Project = { id: number; name: string; created_from: string; created_at: string; receipt_count: number; is_archived: boolean };
 type ProjectSubreceipt = { receipt_date: string | null; amount_candidate: string | null; amount_role: string; amount_confidence: string; payable_total: string | null; currency: string | null; evidence_text: string };
-type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; source_type: "image" | "text"; source_text: string | null; message_id: number; sent_at: string; sender_id: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string; receipt_breakdown: ProjectSubreceipt[] };
+type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; client_payment_id: number | null; payment_kind: "advance" | "client_payment" | null; source_type: "image" | "text" | "client_payment"; source_text: string | null; message_id: number; sent_at: string; sender_id: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string; receipt_breakdown: ProjectSubreceipt[] };
 type AppView = "settings" | "inbox" | "projects" | "review" | "export";
 type ProjectSummary = {
   project_id: number; project_name: string; created_at: string | null; amount_check_count: number;
   counts: { confirmed_paid: number; payment_unverified: number; needs_review: number; possible_duplicate: number; duplicate: number; rejected: number };
   totals_by_currency: Array<{ currency: string; confirmed_paid: string; payment_unverified: string }>;
+  received_from_client_by_currency: Array<{ currency: string; total: string; payment_count: number }>;
 };
 type UnassignedMedia = {
   media_id: number; mime_type: string | null; size_bytes: number | null; download_state: string;
@@ -43,8 +44,9 @@ type UnassignedMedia = {
 };
 type UnassignedTextMessage = {
   message_row_id: number; message_id: number; sent_at: string; sender_id: string | null; text: string;
-  analysis_state: string | null; classification: "expense" | "not_expense" | "unclear" | null;
+  analysis_state: string | null; classification: "expense" | "client_payment" | "not_expense" | "unclear" | null;
   confidence: string | null; suggested_amount: string | null; suggested_project: string | null;
+  suggested_payment_kind: "advance" | "client_payment" | null;
   analysis_evidence: string | null; analysis_error_code: string | null;
 };
 type IgnoredTextMessage = { message_row_id: number; message_id: number; sent_at: string; text: string; classification: string | null; confidence: string | null; evidence_text: string | null };
@@ -135,6 +137,8 @@ const errorMessages: Record<string, string> = {
   extraction_not_found: "Для цього чека ще немає попереднього результату розпізнавання.",
   duplicate_not_reprocessable: "Точний дублікат зображення не можна обробити повторно.",
   project_not_found: "Проєкт не знайдено.", duplicate_target_required: "Оберіть чек, з яким пов’язаний дублікат.",
+  project_required: "Оберіть проєкт або перевірте назву нового проєкту.",
+  invalid_client_payment_amount: "Сума надходження має бути більшою за нуль.",
 };
 
 function labelFor(value: string | null | undefined): string {
@@ -213,6 +217,7 @@ function App() {
   const [projects, setProjects] = React.useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = React.useState<number | null>(null);
   const [textReceiptAssignments, setTextReceiptAssignments] = React.useState<Record<number, string>>({});
+  const [clientPaymentAssignments, setClientPaymentAssignments] = React.useState<Record<number, string>>({});
   const [showProjectCreate, setShowProjectCreate] = React.useState(false);
   const [projectReceipts, setProjectReceipts] = React.useState<ProjectReceipt[]>([]);
   const [projectLoading, setProjectLoading] = React.useState(false);
@@ -1126,15 +1131,17 @@ function App() {
       <section className="project-totals-section">
         <div className="album-section-heading"><div><p className="eyebrow">Підсумок</p><h2>Витрати за проєктами</h2><p>У підсумок входять чеки з розпізнаною сумою. Валюта — гривня.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(refreshProjectSummaries)}>{busy ? "Оновлення…" : "Оновити"}</button></div>
         <div className="project-list-controls"><label>Сортувати за датою створення<select value={projectSortOrder} onChange={(event) => setProjectSortOrder(event.target.value as "newest" | "oldest")}><option value="newest">Спочатку нові</option><option value="oldest">Спочатку старі</option></select></label><label>Проєктів на сторінці<select value={projectPageSize} onChange={(event) => { setProjectPageSize(Number(event.target.value)); setProjectPage(1); }}>{[10, 15, 20].map((size) => <option key={size} value={size}>{size}</option>)}</select></label></div>
-        {projectSummaries.length === 0 ? <div className="empty-callout">Ще немає проєктів із чеками.</div> : <div className="project-summary-grid">{visibleProjectSummaries.map((summary) => {
+        {projectSummaries.length === 0 ? <div className="empty-callout">Ще немає проєктів із чеками чи надходженнями.</div> : <div className="project-summary-grid">{visibleProjectSummaries.map((summary) => {
           const receiptsCount = Object.values(summary.counts).reduce((total, count) => total + count, 0);
           const totalUAH = summary.totals_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.confirmed_paid) + Number(item.payment_unverified), 0);
+          const receivedUAH = summary.received_from_client_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.total), 0);
+          const paymentCount = summary.received_from_client_by_currency.reduce((total, item) => total + item.payment_count, 0);
           return <article className="project-summary-card" key={summary.project_id}>
           <div className="project-summary-title"><h3>{summary.project_name}</h3><small>Створено: {summary.created_at ? localDate(summary.created_at) : "дата невідома"}</small></div>
-          <button className="project-summary-open" type="button" aria-expanded={selectedProjectId === summary.project_id} onClick={() => void openProject(summary.project_id)}><strong>{quantity(receiptsCount, "чек", "чеки", "чеків")}</strong><span>Сума: {formatUAH(totalUAH)}</span><small>{selectedProjectId === summary.project_id ? "Згорнути чеки ↑" : "Переглянути чеки ↓"}</small></button>
+          <button className="project-summary-open" type="button" aria-expanded={selectedProjectId === summary.project_id} onClick={() => void openProject(summary.project_id)}><strong>{quantity(receiptsCount, "чек", "чеки", "чеків")}</strong>{paymentCount > 0 && <strong>{paymentCount} {quantity(paymentCount, "надходження", "надходження", "надходжень")}</strong>}<span>Витрати: {formatUAH(totalUAH)}</span>{receivedUAH > 0 && <span>Отримано від клієнта: {formatUAH(receivedUAH)}</span>}<small>{selectedProjectId === summary.project_id ? "Згорнути записи ↑" : "Переглянути записи ↓"}</small></button>
           {summary.amount_check_count > 0 && <div className="project-review-warning" role="status"><span>⚠ {quantity(summary.amount_check_count, "чек потребує перевірки суми", "чеки потребують перевірки суми", "чеків потребують перевірки суми")}</span><button type="button" onClick={() => { if (selectedProjectId !== summary.project_id) void openProject(summary.project_id); }}>Переглянути</button></div>}
-          {selectedProjectId === summary.project_id && <div className="project-accordion" aria-label={`Чеки проєкту ${summary.project_name}`}>
-            <div className="project-accordion-heading"><strong>Чеки проєкту</strong><div className="action-row"><button className="button button-secondary" onClick={() => void act(() => archiveProject(summary.project_id))} disabled={busy}>Архівувати проєкт</button><button className="button button-danger-quiet" onClick={() => void removeProject(summary.project_id, summary.project_name)} disabled={busy}>Видалити проєкт</button></div></div>
+          {selectedProjectId === summary.project_id && <div className="project-accordion" aria-label={`Чеки та надходження проєкту ${summary.project_name}`}>
+            <div className="project-accordion-heading"><strong>Чеки та надходження проєкту</strong><div className="action-row"><button className="button button-secondary" onClick={() => void act(() => archiveProject(summary.project_id))} disabled={busy}>Архівувати проєкт</button><button className="button button-danger-quiet" onClick={() => void removeProject(summary.project_id, summary.project_name)} disabled={busy}>Видалити проєкт</button></div></div>
             <form className="project-receipt-filters" onSubmit={applyProjectReceiptFilters}>
               <label>Фільтрувати за<select value={projectReceiptDateBasis} onChange={(event) => setProjectReceiptDateBasis(event.target.value as "message" | "receipt")}><option value="message">Датою повідомлення</option><option value="receipt">Датою на чеку</option></select></label>
               <label>Від<input type="date" lang="uk-UA" value={projectReceiptDateFrom} onChange={(event) => setProjectReceiptDateFrom(event.target.value)} /></label>
@@ -1142,16 +1149,20 @@ function App() {
               <div className="action-row"><button className="button button-primary" disabled={busy || projectLoading}>Застосувати</button><button className="button button-secondary" type="button" disabled={busy || projectLoading} onClick={clearProjectReceiptFilters}>Очистити</button></div>
               <small>{projectReceiptDateBasis === "message" ? "Використовується дата публікації повідомлення в Telegram." : "Використовується дата, розпізнана на чеку або виправлена вручну."}</small>
             </form>
-            {projectLoading ? <div className="loading-callout" role="status"><span className="loading-indicator" /> Завантаження чеків…</div> : projectReceipts.length === 0 ? <div className="empty-callout">{projectReceiptFiltersRef.current.dateFrom || projectReceiptFiltersRef.current.dateTo ? "За вибраним діапазоном чеків немає." : "У цьому проєкті ще немає чеків."}</div> : <div className="project-receipt-list">{projectReceipts.map((receipt, index) => {
-              const title = `Чек №${index + 1} · ${receipt.payable_total ? formatUAH(receipt.payable_total) : "Суму ще не визначено"}`;
-              return <article className="project-receipt-row" key={receipt.source_type === "image" ? `image-${receipt.media_id}` : `text-${receipt.text_receipt_id}`}>
+            {projectLoading ? <div className="loading-callout" role="status"><span className="loading-indicator" /> Завантаження записів…</div> : projectReceipts.length === 0 ? <div className="empty-callout">{projectReceiptFiltersRef.current.dateFrom || projectReceiptFiltersRef.current.dateTo ? "За вибраним діапазоном записів немає." : "У цьому проєкті ще немає чеків або надходжень."}</div> : <div className="project-receipt-list">{projectReceipts.map((receipt, index) => {
+              const isClientPayment = receipt.source_type === "client_payment";
+              const title = isClientPayment
+                ? `${receipt.payment_kind === "advance" ? "Отримано від клієнта · аванс" : "Отримано від клієнта"} · ${formatUAH(receipt.payable_total ?? "0")}`
+                : `Чек №${index + 1} · ${receipt.payable_total ? formatUAH(receipt.payable_total) : "Суму ще не визначено"}`;
+              const receiptKey = isClientPayment ? `payment-${receipt.client_payment_id}` : receipt.source_type === "image" ? `image-${receipt.media_id}` : `text-${receipt.text_receipt_id}`;
+              return <article className="project-receipt-row" key={receiptKey}>
                 <div className="project-receipt-copy">
                   <strong>{title}</strong>
-                  <span className={`state-tag ${receipt.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(receipt.status, receipt.extraction_status, receipt.payable_total, receipt.currency)}</span>
-                  <small>Дата на чеку: {receipt.receipt_date ?? "не визначена"}</small>
-                  {receipt.receipt_breakdown.length > 1 && <div className="project-subreceipts"><strong>Підчеки цього чека ({receipt.receipt_breakdown.length})</strong>{receipt.receipt_breakdown.map((subreceipt, subIndex) => <span key={subIndex}>Підчек {subIndex + 1}: {subreceipt.payable_total ? `${subreceipt.currency ?? receipt.currency ?? "UAH"} ${subreceipt.payable_total}` : subreceipt.amount_candidate ? `потрібно перевірити суму ${subreceipt.amount_candidate}` : "суму не визначено"}</span>)}</div>}
+                  {isClientPayment ? <span className="state-tag good">Надходження підтверджено</span> : <span className={`state-tag ${receipt.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(receipt.status, receipt.extraction_status, receipt.payable_total, receipt.currency)}</span>}
+                  <small>{isClientPayment ? "Дата надходження" : "Дата на чеку"}: {receipt.receipt_date ?? "не визначена"}</small>
+                  {!isClientPayment && receipt.receipt_breakdown.length > 1 && <div className="project-subreceipts"><strong>Підчеки цього чека ({receipt.receipt_breakdown.length})</strong>{receipt.receipt_breakdown.map((subreceipt, subIndex) => <span key={subIndex}>Підчек {subIndex + 1}: {subreceipt.payable_total ? `${subreceipt.currency ?? receipt.currency ?? "UAH"} ${subreceipt.payable_total}` : subreceipt.amount_candidate ? `потрібно перевірити суму ${subreceipt.amount_candidate}` : "суму не визначено"}</span>)}</div>}
                   <small>Повідомлення {receipt.message_id} · {localDate(receipt.sent_at)}{receipt.sender_id ? ` · Автор ID ${receipt.sender_id}` : ""}</small>
-                  {receipt.source_type === "text" && receipt.source_text && <span>Текст Telegram: {receipt.source_text}</span>}
+                  {(receipt.source_type === "text" || isClientPayment) && receipt.source_text && <span>Текст Telegram: {receipt.source_text}</span>}
                 </div>
                 <div className="project-receipt-actions">
                   {receipt.source_type === "image" && receipt.media_id !== null && <>
@@ -1175,11 +1186,15 @@ function App() {
                     </div>
                     <button className="button button-danger-quiet" disabled={busy} onClick={() => deleteTextReceipt(receipt.text_receipt_id!, title)}>Видалити</button>
                   </>}
+                  {isClientPayment && receipt.client_payment_id !== null && <>
+                    <div className="receipt-reassign"><label htmlFor={`reassign-payment-${receipt.client_payment_id}`}>Перенести до проєкту<select id={`reassign-payment-${receipt.client_payment_id}`} value={clientPaymentAssignments[receipt.client_payment_id] ?? String(selectedProjectId)} onChange={(event) => setClientPaymentAssignments((current) => ({ ...current, [receipt.client_payment_id!]: event.target.value }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><button className="button button-secondary" disabled={busy || !clientPaymentAssignments[receipt.client_payment_id] || clientPaymentAssignments[receipt.client_payment_id] === String(selectedProjectId)} onClick={() => void act(async () => { await api(`/api/v1/client-payments/${receipt.client_payment_id}/project`, { method: "PUT", body: JSON.stringify({ project_id: Number(clientPaymentAssignments[receipt.client_payment_id!]) }) }, csrfToken); await Promise.all([refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]); setClientPaymentAssignments((current) => { const next = { ...current }; delete next[receipt.client_payment_id!]; return next; }); setMessage("Надходження перенесено до іншого проєкту."); })}>Перенести</button></div>
+                    <button className="button button-danger-quiet" disabled={busy} onClick={() => void act(async () => { await api(`/api/v1/client-payments/${receipt.client_payment_id}`, { method: "DELETE" }, csrfToken); await Promise.all([refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]); setMessage("Надходження видалено."); })}>Видалити</button>
+                  </>}
                 </div>
               </article>;
             })}</div>}
-            {!projectLoading && projectReceipts.length > 0 && <p className="project-receipt-total">Разом: {formatUAH(totalUAH)}</p>}
-            {projectHasMore && <button className="button button-secondary load-more" disabled={busy || projectLoadingMore} onClick={() => void loadMoreProjectReceipts()}>{projectLoadingMore ? "Завантаження…" : "Завантажити ще чеки"}</button>}
+            {!projectLoading && projectReceipts.length > 0 && <><p className="project-receipt-total">Разом витрат за проєктом: {formatUAH(totalUAH)}</p>{receivedUAH > 0 && <p className="project-receipt-total">Отримано від клієнта за проєктом: {formatUAH(receivedUAH)}</p>}</>}
+            {projectHasMore && <button className="button button-secondary load-more" disabled={busy || projectLoadingMore} onClick={() => void loadMoreProjectReceipts()}>{projectLoadingMore ? "Завантаження…" : "Завантажити ще записи"}</button>}
           </div>}
         </article>})}</div>}
         {projectPageCount > 1 && <nav className="pagination-controls" aria-label="Сторінки проєктів"><button className="button button-secondary" disabled={projectPage <= 1} onClick={() => setProjectPage((page) => page - 1)}>Попередня</button><span>Сторінка {projectPage} з {projectPageCount} · {sortedProjectSummaries.length} проєктів</span><button className="button button-secondary" disabled={projectPage >= projectPageCount} onClick={() => setProjectPage((page) => page + 1)}>Наступна</button></nav>}
@@ -1217,16 +1232,17 @@ function App() {
               const suggestedProject = item.suggested_project
                 ? projects.find((project) => !project.is_archived && project.name.trim().replace(/\s+/g, " ").toLocaleLowerCase("uk-UA") === item.suggested_project?.trim().replace(/\s+/g, " ").toLocaleLowerCase("uk-UA"))
                 : undefined;
-              const draft = textReceiptDrafts[item.message_row_id] ?? { projectId: suggestedProject ? String(suggestedProject.id) : "", amount: item.suggested_amount ?? "" };
+              const draft = textReceiptDrafts[item.message_row_id] ?? { projectId: suggestedProject ? String(suggestedProject.id) : (item.classification === "client_payment" && item.suggested_project ? "new" : ""), amount: item.suggested_amount ?? "" };
               const analysisLabel = item.analysis_state === "processing" ? "Розпізнаємо повідомлення…"
                 : item.classification === "expense" ? `Схоже на витрату · впевненість: ${labelFor(item.confidence)}`
+                  : item.classification === "client_payment" ? `Схоже на надходження від клієнта · ${item.suggested_payment_kind === "advance" ? "аванс" : "оплата клієнта"} · впевненість: ${labelFor(item.confidence)}`
                   : item.classification === "not_expense" ? `Схоже, це не витрата · впевненість: ${labelFor(item.confidence)}`
                     : item.analysis_state === "failed" ? "Не вдалося автоматично розпізнати повідомлення"
                       : item.analysis_state === "complete" ? "Потрібна ручна перевірка" : null;
               return <article className="unassigned-item unassigned-text-item" key={item.message_row_id}>
                 <div><strong>Повідомлення {item.message_id} · {localDate(item.sent_at)}{item.sender_id ? ` · Автор ID ${item.sender_id}` : ""}</strong><p className="unassigned-message-text">{item.text}</p>{analysisLabel && <span className="review-flag">{analysisLabel}</span>}{item.suggested_amount && <p className="helper">Знайдена сума: {formatUAH(item.suggested_amount)}{item.suggested_project ? ` · Об’єкт: ${item.suggested_project}` : ""}</p>}{item.analysis_evidence && <p className="helper">Підстава: {item.analysis_evidence}</p>}</div>
-                <div className="text-receipt-entry"><label>Сума, грн<input type="number" min="0" step="0.01" value={draft.amount} onChange={(event) => setTextReceiptDrafts((current) => ({ ...current, [item.message_row_id]: { ...draft, amount: event.target.value } }))} placeholder="Наприклад, 3005" /></label><label>Проєкт<select value={draft.projectId} onChange={(event) => setTextReceiptDrafts((current) => ({ ...current, [item.message_row_id]: { ...draft, projectId: event.target.value } }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label></div>
-                <div className="action-row"><button className="button button-primary" disabled={busy || !draft.amount || !draft.projectId} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/text-receipt`, { method: "POST", body: JSON.stringify({ project_id: Number(draft.projectId), payable_total: draft.amount }) }, csrfToken); setTextReceiptDrafts((current) => { const next = { ...current }; delete next[item.message_row_id]; return next; }); await refreshProjectData(); await refreshProjectSummaries(); setMessage("Текстове повідомлення додано до проєкту як чек."); })}>Додати як чек</button><button className="button button-secondary" disabled={busy} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/ignore`, { method: "POST", body: "{}" }, csrfToken); await refreshProjectData(); setMessage("Повідомлення позначено як не витрата."); })}>Не витрата</button><button className="button button-danger-quiet" disabled={busy} onClick={() => void deleteUnassignedTextMessage(item)}>Видалити</button></div>
+                <div className="text-receipt-entry"><label>Сума, грн<input type="number" min="0" step="0.01" value={draft.amount} onChange={(event) => setTextReceiptDrafts((current) => ({ ...current, [item.message_row_id]: { ...draft, amount: event.target.value } }))} placeholder="Наприклад, 3005" /></label><label>Проєкт<select value={draft.projectId} onChange={(event) => setTextReceiptDrafts((current) => ({ ...current, [item.message_row_id]: { ...draft, projectId: event.target.value } }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}{item.classification === "client_payment" && item.suggested_project && !suggestedProject && <option value="new">Створити проєкт «{item.suggested_project}»</option>}</select></label></div>
+                <div className="action-row"><button className="button button-primary" disabled={busy || !draft.amount || !draft.projectId || (draft.projectId === "new" && !item.suggested_project)} onClick={() => void act(async () => { const isPayment = item.classification === "client_payment"; const endpoint = isPayment ? `/api/v1/messages/${item.message_row_id}/client-payment` : `/api/v1/messages/${item.message_row_id}/text-receipt`; const payload = isPayment ? { ...(draft.projectId === "new" ? { project_name: item.suggested_project } : { project_id: Number(draft.projectId) }), amount: draft.amount, payment_kind: item.suggested_payment_kind ?? "client_payment" } : { project_id: Number(draft.projectId), payable_total: draft.amount }; await api(endpoint, { method: "POST", body: JSON.stringify(payload) }, csrfToken); setTextReceiptDrafts((current) => { const next = { ...current }; delete next[item.message_row_id]; return next; }); await refreshProjectData(); await refreshProjectSummaries(); setMessage(isPayment ? "Надходження від клієнта додано до проєкту." : "Текстове повідомлення додано до проєкту як чек."); })}>{item.classification === "client_payment" ? (draft.projectId === "new" ? "Створити проєкт і додати надходження" : "Додати надходження від клієнта") : "Додати як чек"}</button><button className="button button-secondary" disabled={busy} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/ignore`, { method: "POST", body: "{}" }, csrfToken); await refreshProjectData(); setMessage("Повідомлення позначено як не витрата."); })}>Не витрата</button><button className="button button-danger-quiet" disabled={busy} onClick={() => void deleteUnassignedTextMessage(item)}>Видалити</button></div>
               </article>;
             })}</div>}{unassignedMessagesHasMore && <button className="button button-secondary load-more" disabled={busy} onClick={() => void act(loadMoreUnassignedMessages)}>Завантажити ще повідомлення</button>}</section>}
             </>}

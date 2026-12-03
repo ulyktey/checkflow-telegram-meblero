@@ -123,6 +123,17 @@ def list_project_summaries(
             ),
             params,
         ).mappings().all()
+        client_totals = connection.execute(
+            text("""SELECT payment.project_id, upper(btrim(payment.currency)) AS currency,
+                          SUM(payment.amount) AS total, count(*) AS payment_count
+                   FROM client_payments payment
+                   WHERE payment.status = 'confirmed'
+                     AND (CAST(:date_from AS DATE) IS NULL OR payment.payment_date >= CAST(:date_from AS DATE))
+                     AND (CAST(:date_to AS DATE) IS NULL OR payment.payment_date <= CAST(:date_to AS DATE))
+                   GROUP BY payment.project_id, upper(btrim(payment.currency))
+                   ORDER BY payment.project_id, currency"""),
+            params,
+        ).mappings().all()
 
     by_project: dict[int, dict[str, Any]] = {}
     for row in rows:
@@ -138,7 +149,8 @@ def list_project_summaries(
             continue
         by_project[int(row["id"])] = {"project_id": int(row["id"]), "project_name": row["name"],
             "created_at": row["created_at"].isoformat(), "counts": counts,
-            "amount_check_count": int(row["amount_check_count"]), "totals_by_currency": []}
+            "amount_check_count": int(row["amount_check_count"]), "totals_by_currency": [],
+            "received_from_client_by_currency": []}
     currency_totals: dict[int, dict[str, dict[str, Decimal | None]]] = {}
     for row in totals:
         category = row["category"]
@@ -154,6 +166,13 @@ def list_project_summaries(
             }
             for currency, values in sorted(currency_totals.get(project_id, {}).items())
         ]
+    for row in client_totals:
+        summary = by_project.get(int(row["project_id"]))
+        if summary is not None:
+            summary["received_from_client_by_currency"].append({
+                "currency": row["currency"], "total": str(row["total"]),
+                "payment_count": int(row["payment_count"]),
+            })
     return sorted(by_project.values(), key=lambda item: (item["created_at"], item["project_id"]), reverse=True)
 
 
@@ -176,6 +195,7 @@ def get_project_summary(
         "counts": {category: 0 for category in sorted(STATUS_CATEGORIES)},
         "amount_check_count": 0,
         "totals_by_currency": [],
+        "received_from_client_by_currency": [],
     }
 
 
