@@ -46,12 +46,20 @@ async def review_queue(
     offset: int = Query(default=0, ge=0),
     status: str = "all",
     q: str | None = Query(default=None, max_length=200),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    project_id: int | None = Query(default=None, ge=1),
 ):
     allowed_statuses = {"all", "pending", "processing", "extracted", "confirmed", "rejected", "possible_duplicate", "duplicate"}
     if status not in allowed_statuses:
         return JSONResponse(status_code=422, content={"code": "invalid_review_status", "message": "Choose a supported receipt status."})
+    if date_from and date_to and date_from > date_to:
+        return JSONResponse(status_code=422, content={"code": "invalid_date_range", "message": "Start date must be on or before end date."})
     try:
-        items = await run_in_threadpool(list_review_queue, limit + 1, offset, None if status == "all" else status, q)
+        items = await run_in_threadpool(
+            list_review_queue, limit + 1, offset, None if status == "all" else status,
+            q, date_from, date_to, project_id,
+        )
         has_more = len(items) > limit
         return {"schema_version": "1", "receipts": items[:limit],
                 "pagination": {"limit": limit, "offset": offset, "has_more": has_more,

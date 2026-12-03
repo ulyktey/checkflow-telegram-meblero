@@ -60,7 +60,7 @@ def list_recent_albums(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]
                    )
                    SELECT a.id AS album_id, a.chat_id, a.telegram_grouped_id,
                           a.label_candidate, a.label_source, a.association_status, a.label_evidence,
-                          m.id AS message_row_id, m.message_id, m.sent_at, m.text,
+                          m.id AS message_row_id, m.message_id, m.sent_at, m.sender_id, m.text,
                           f.id AS media_file_id, f.telegram_media_id, f.mime_type,
                           f.size_bytes, f.sha256, f.download_state AS media_state
                    FROM album_page page JOIN telegram_albums a ON a.id = page.id
@@ -96,6 +96,7 @@ def list_recent_albums(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]
                 "row_id": message_row_id,
                 "message_id": int(row["message_id"]),
                 "sent_at": _iso(row["sent_at"]),
+                "sender_id": row["sender_id"],
                 "text": row["text"],
                 "media": [],
             }
@@ -359,15 +360,22 @@ def _rebuild_album_label(connection, album_id: int) -> None:
         if boundaries:
             evidence.extend({"kind": "competing_album"} for _ in boundaries)
 
-    texts = {item["text"] for item in evidence if item.get("text")}
+    # A caption attached directly to this photo/album is the strongest project
+    # signal. Nearby chat messages are context only and must not override it.
+    caption_texts = {item["text"] for item in captions if item.get("text")}
+    nearby_texts = {item["text"] for item in nearby_items if item.get("text")}
     has_competition = any(item["kind"] == "competing_album" for item in evidence)
-    if not texts:
+    if len(caption_texts) == 1:
+        label, source, status = next(iter(caption_texts)), "album_caption", "resolved"
+    elif len(caption_texts) > 1:
+        label, source, status = None, "none", "needs_review"
+    elif not nearby_texts:
         label, source, status = None, "none", "none"
-    elif len(texts) > 1 or has_competition:
+    elif len(nearby_texts) > 1 or has_competition:
         label, source, status = None, "none", "needs_review"
     else:
-        label = next(iter(texts))
-        source = "album_caption" if captions else "adjacent_text"
+        label = next(iter(nearby_texts))
+        source = "adjacent_text"
         status = "resolved"
     connection.execute(
         text(

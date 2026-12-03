@@ -1,5 +1,6 @@
 """Authenticated reviewer operations for projects and per-image assignments."""
 
+import logging
 from typing import Any
 from datetime import date
 from decimal import Decimal
@@ -15,6 +16,8 @@ from shared.project_store import (
     assign_text_message_to_project,
     create_project,
     delete_project,
+    delete_unassigned_media,
+    delete_text_receipt,
     delete_unassigned_text_message,
     ignore_text_message,
     list_projects,
@@ -29,6 +32,7 @@ from shared.project_totals import get_project_summary, list_project_summaries
 from shared.text_message_store import list_ignored_text_messages, restore_ignored_text_message
 
 router = APIRouter(prefix="/api/v1", tags=["Projects"])
+logger = logging.getLogger("receipt_inbox.project_routes")
 
 
 class ProjectInput(BaseModel):
@@ -77,9 +81,22 @@ async def project_summary(
 
 
 @router.get("/projects/{project_id}/receipts")
-async def project_receipts(project_id: int, limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0)) -> Any:
+async def project_receipts(
+    project_id: int,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    date_basis: str = Query(default="message"),
+) -> Any:
+    if date_from and date_to and date_from > date_to:
+        return JSONResponse(status_code=422, content={"code": "invalid_date_range", "message": "Start date must be on or before end date."})
+    if date_basis not in {"message", "receipt"}:
+        return JSONResponse(status_code=422, content={"code": "invalid_date_basis", "message": "Choose message or receipt date."})
     try:
-        receipts = await run_in_threadpool(list_project_receipts, project_id, limit + 1, offset)
+        receipts = await run_in_threadpool(
+            list_project_receipts, project_id, limit + 1, offset, date_from, date_to, date_basis,
+        )
         has_more = len(receipts) > limit
         return {"schema_version": "1", "receipts": receipts[:limit],
                 "pagination": {"limit": limit, "offset": offset, "has_more": has_more,
@@ -178,6 +195,14 @@ async def reassign_text_receipt_project_route(text_receipt_id: int, payload: Tex
     )
 
 
+@router.delete("/text-receipts/{text_receipt_id}")
+async def delete_text_receipt_route(text_receipt_id: int) -> Any:
+    result = await _call(delete_text_receipt, "Could not delete text receipt.", "result", text_receipt_id)
+    if isinstance(result, JSONResponse):
+        return result
+    return {"schema_version": "1", "deleted": True}
+
+
 @router.post("/messages/{message_row_id}/ignore")
 async def ignore_text_message_route(message_row_id: int) -> Any:
     result = await _call(ignore_text_message, "Could not ignore the Telegram message.", "result", message_row_id)
@@ -202,6 +227,14 @@ async def assign_project_route(media_id: int, payload: AssignmentInput) -> Any:
     return {"schema_version": "1", "assigned": True}
 
 
+@router.delete("/media/{media_id}")
+async def delete_unassigned_media_route(media_id: int) -> Any:
+    result = await _call(delete_unassigned_media, "Could not delete unassigned receipt.", "result", media_id)
+    if isinstance(result, JSONResponse):
+        return result
+    return {"schema_version": "1", "deleted": True}
+
+
 async def _call(function, failure_message: str, key: str, *args):
     try:
         value = await run_in_threadpool(function, *args)
@@ -220,9 +253,12 @@ async def _call(function, failure_message: str, key: str, *args):
             "text_receipt_not_found": "Text receipt was not found.",
             "invalid_receipt_amount": "Receipt amount must be a nonnegative decimal.",
             "receipt_not_found": "Receipt image was not found.",
+            "media_not_found": "Receipt image was not found.",
+            "media_already_assigned": "Receipt is already assigned to a project.",
             "invalid_date_range": "Start date must be on or before end date.",
             "invalid_summary_status": "Choose a supported project summary status.",
         }
         return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": messages.get(exc.code, failure_message)})
     except Exception:
+        logger.exception("Project operation failed: %s", failure_message)
         return JSONResponse(status_code=503, content={"code": "storage_unavailable", "message": failure_message})

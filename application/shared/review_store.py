@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -21,12 +22,21 @@ class ReviewError(ValueError):
         self.status_code = status_code
 
 
-def list_review_queue(limit: int = 100, offset: int = 0, status: str | None = None, query: str | None = None) -> list[dict[str, Any]]:
+def list_review_queue(
+    limit: int = 100,
+    offset: int = 0,
+    status: str | None = None,
+    query: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    project_id: int | None = None,
+) -> list[dict[str, Any]]:
     with engine.connect() as connection:
         rows = connection.execute(
             text(
                 """SELECT media.id AS media_id, media.mime_type, media.download_state,
-                          message.message_id, message.sent_at, message.text,
+                          message.message_id, message.sent_at, message.sender_id, message.text,
+                          COALESCE(review.project_id, media.project_id) AS project_id,
                           album.label_candidate, album.association_status,
                           review.status AS review_status, review.payable_total AS reviewed_total,
                           review.currency AS reviewed_currency,
@@ -57,11 +67,15 @@ def list_review_queue(limit: int = 100, offset: int = 0, status: str | None = No
                      AND (NOT :has_query OR message.text ILIKE :query_pattern OR album.label_candidate ILIKE :query_pattern
                           OR media.id::text ILIKE :query_pattern OR message.message_id::text ILIKE :query_pattern
                           OR COALESCE(review.payable_total, extraction.payable_total)::text ILIKE :query_pattern)
+                     AND (CAST(:date_from AS DATE) IS NULL OR (message.sent_at AT TIME ZONE 'Europe/Kyiv')::DATE >= CAST(:date_from AS DATE))
+                     AND (CAST(:date_to AS DATE) IS NULL OR (message.sent_at AT TIME ZONE 'Europe/Kyiv')::DATE <= CAST(:date_to AS DATE))
+                     AND (CAST(:project_id AS BIGINT) IS NULL OR COALESCE(review.project_id, media.project_id) = CAST(:project_id AS BIGINT))
                    ORDER BY message.sent_at DESC, media.id DESC LIMIT :limit OFFSET :offset"""
             ),
             {"limit": max(1, min(limit, 501)), "offset": max(0, offset), "status": status or "all",
              "has_query": bool(query and query.strip()),
-             "query_pattern": f"%{query.strip()}%" if query and query.strip() else None},
+             "query_pattern": f"%{query.strip()}%" if query and query.strip() else None,
+             "date_from": date_from, "date_to": date_to, "project_id": project_id},
         ).mappings().all()
     result = []
     for row in rows:
@@ -71,7 +85,9 @@ def list_review_queue(limit: int = 100, offset: int = 0, status: str | None = No
             {
                 "media_id": int(row["media_id"]), "mime_type": row["mime_type"],
                 "download_state": row["download_state"], "message_id": int(row["message_id"]),
-                "sent_at": row["sent_at"].isoformat(), "source_text": row["text"],
+                "sent_at": row["sent_at"].isoformat(), "sender_id": row["sender_id"],
+                "project_id": int(row["project_id"]) if row["project_id"] is not None else None,
+                "source_text": row["text"],
                 "chat_label": row["label_candidate"], "association_status": row["association_status"],
                 "status": "duplicate" if row["exact_duplicate_of_media_id"] is not None else
                     "possible_duplicate" if row["has_possible_match"] else
@@ -412,7 +428,8 @@ def _select_detail(connection, media_id: int):
             """SELECT media.id AS media_id, media.storage_key, media.mime_type, media.size_bytes,
                       media.sha256, media.download_state, media.project_id AS assigned_project_id,
                       media.exact_duplicate_of_media_id,
-                      message.message_id, message.sent_at, message.text AS source_text, message.chat_id,
+                      message.message_id, message.sent_at, message.sender_id,
+                      message.text AS source_text, message.chat_id,
                       album.telegram_grouped_id, album.label_candidate, album.label_source,
                       album.association_status, album.label_evidence,
                       telegram_config.selected_chat_title,
@@ -453,7 +470,7 @@ def _detail_from_row(row) -> dict[str, Any]:
         "mime_type": row["mime_type"], "size_bytes": row["size_bytes"],
         "image_sha256": row["sha256"], "download_state": row["download_state"],
         "message_id": int(row["message_id"]), "sent_at": row["sent_at"].isoformat(),
-        "source_text": row["source_text"], "chat_id": row["chat_id"],
+        "sender_id": row["sender_id"], "source_text": row["source_text"], "chat_id": row["chat_id"],
         "chat_title": row["selected_chat_title"], "grouped_id": row["telegram_grouped_id"],
         "chat_label": row["label_candidate"], "label_source": row["label_source"],
         "association_status": row["association_status"], "label_evidence": row["label_evidence"] or [],

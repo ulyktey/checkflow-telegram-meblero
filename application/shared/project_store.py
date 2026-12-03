@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import logging
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -148,7 +149,14 @@ def list_projects() -> list[dict[str, Any]]:
     ]
 
 
-def list_project_receipts(project_id: int, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+def list_project_receipts(
+    project_id: int,
+    limit: int = 100,
+    offset: int = 0,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    date_basis: str = "message",
+) -> list[dict[str, Any]]:
     with engine.connect() as connection:
         if not connection.execute(text("SELECT 1 FROM projects WHERE id = :id"), {"id": project_id}).first():
             raise ProjectStoreError("project_not_found", 404)
@@ -157,7 +165,7 @@ def list_project_receipts(project_id: int, limit: int = 100, offset: int = 0) ->
                 """SELECT * FROM (
                        SELECT media.id AS media_id, NULL::BIGINT AS text_receipt_id,
                               media.id AS sort_id, 'image'::TEXT AS source_type,
-                              message.message_id, message.sent_at,
+                              message.message_id, message.sent_at, message.sender_id,
                               COALESCE(review.receipt_date, extraction.receipt_date) AS receipt_date,
                               COALESCE(review.payable_total, extraction.payable_total) AS payable_total,
                               COALESCE(review.currency, extraction.currency) AS currency,
@@ -188,7 +196,7 @@ def list_project_receipts(project_id: int, limit: int = 100, offset: int = 0) ->
                        UNION ALL
                        SELECT NULL::BIGINT AS media_id, receipt.id AS text_receipt_id,
                               receipt.id AS sort_id, 'text'::TEXT AS source_type,
-                              message.message_id, message.sent_at, receipt.receipt_date,
+                              message.message_id, message.sent_at, message.sender_id, receipt.receipt_date,
                               receipt.payable_total, receipt.currency, receipt.status,
                               receipt.payment_mark, 'none'::TEXT AS download_state,
                               'completed'::TEXT AS job_status, receipt.project_id, message.text AS source_text
@@ -196,9 +204,16 @@ def list_project_receipts(project_id: int, limit: int = 100, offset: int = 0) ->
                        JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
                        WHERE receipt.project_id = :project_id
                    ) receipts
+                   WHERE (CAST(:date_from AS DATE) IS NULL OR
+                          CASE WHEN :date_basis = 'receipt' THEN receipt_date
+                               ELSE (sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END >= CAST(:date_from AS DATE))
+                     AND (CAST(:date_to AS DATE) IS NULL OR
+                          CASE WHEN :date_basis = 'receipt' THEN receipt_date
+                               ELSE (sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END <= CAST(:date_to AS DATE))
                    ORDER BY sent_at DESC, sort_id DESC LIMIT :limit OFFSET :offset"""
             ),
-            {"project_id": project_id, "limit": max(1, min(limit, 501)), "offset": max(0, offset)},
+            {"project_id": project_id, "date_from": date_from, "date_to": date_to, "date_basis": date_basis,
+             "limit": max(1, min(limit, 501)), "offset": max(0, offset)},
         ).mappings().all()
     return [
         {"media_id": int(row["media_id"]) if row["media_id"] is not None else None,
@@ -206,6 +221,7 @@ def list_project_receipts(project_id: int, limit: int = 100, offset: int = 0) ->
          "source_type": row["source_type"], "source_text": row["source_text"],
          "message_id": int(row["message_id"]),
          "sent_at": row["sent_at"].isoformat(),
+         "sender_id": row["sender_id"],
          "receipt_date": row["receipt_date"].isoformat() if row["receipt_date"] else None,
          "payable_total": str(row["payable_total"]) if row["payable_total"] is not None else None,
          "currency": row["currency"].strip() if row["currency"] else None,
@@ -345,12 +361,49 @@ def delete_project(project_id: int) -> dict[str, Any]:
             "cleanup_failed_files": cleanup_failed_files, "freed_bytes": freed_bytes}
 
 
+def delete_unassigned_media(media_id: int) -> None:
+    """Permanently remove one unassigned image and keep Telegram polling from restoring it."""
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("""SELECT media.storage_key, message.connection_id, message.chat_id, message.message_id
+                   FROM media_files media
+                   JOIN telegram_messages message ON message.id = media.telegram_message_id
+                   LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
+                   WHERE media.id = :id AND media.project_id IS NULL AND review.project_id IS NULL
+                   FOR UPDATE OF media"""),
+            {"id": media_id},
+        ).mappings().first()
+        if not row:
+            exists = connection.execute(text("SELECT 1 FROM media_files WHERE id = :id"), {"id": media_id}).first()
+            raise ProjectStoreError("media_not_found" if not exists else "media_already_assigned", 404 if not exists else 409)
+        connection.execute(
+            text("UPDATE media_files SET exact_duplicate_of_media_id = NULL WHERE exact_duplicate_of_media_id = :id"),
+            {"id": media_id},
+        )
+        connection.execute(
+            text("""INSERT INTO deleted_telegram_messages (connection_id, chat_id, message_id)
+                   VALUES (:connection_id, :chat_id, :message_id) ON CONFLICT DO NOTHING"""),
+            {"connection_id": row["connection_id"], "chat_id": row["chat_id"], "message_id": row["message_id"]},
+        )
+        connection.execute(text("DELETE FROM media_files WHERE id = :id"), {"id": media_id})
+
+    root = Path(settings.media_root).resolve()
+    path = (root / row["storage_key"]).resolve()
+    if root not in path.parents:
+        logger.warning("Skip unsafe media cleanup path for deleted image %s", media_id)
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Could not remove deleted image %s (%s)", media_id, type(exc).__name__)
+
+
 def list_unassigned_media(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
     with engine.connect() as connection:
         rows = connection.execute(
             text(
                 """SELECT f.id AS media_id, f.mime_type, f.size_bytes, f.download_state,
-                          m.message_id, m.sent_at, m.text, a.id AS album_id,
+                          m.message_id, m.sent_at, m.text, m.chat_id, m.sender_id, a.id AS album_id,
                           a.telegram_grouped_id AS grouped_id,
                           a.label_candidate, a.association_status, a.label_evidence
                    FROM media_files f JOIN telegram_messages m ON m.id = f.telegram_message_id
@@ -363,7 +416,8 @@ def list_unassigned_media(limit: int = 100, offset: int = 0) -> list[dict[str, A
     return [
         {"media_id": int(row["media_id"]), "mime_type": row["mime_type"], "size_bytes": row["size_bytes"],
          "download_state": row["download_state"], "message_id": int(row["message_id"]),
-         "sent_at": row["sent_at"].isoformat(), "text": row["text"], "album_id": row["album_id"],
+         "sent_at": row["sent_at"].isoformat(), "text": row["text"], "chat_id": row["chat_id"],
+         "sender_id": row["sender_id"], "album_id": row["album_id"],
          "grouped_id": row["grouped_id"], "label_candidate": row["label_candidate"],
          "association_status": row["association_status"], "label_evidence": row["label_evidence"] or []}
         for row in rows
@@ -374,7 +428,7 @@ def list_unassigned_text_messages(limit: int = 100, offset: int = 0) -> list[dic
     with engine.connect() as connection:
         rows = connection.execute(
             text(
-                """SELECT message.id AS message_row_id, message.message_id, message.sent_at, message.text,
+                """SELECT message.id AS message_row_id, message.message_id, message.sent_at, message.sender_id, message.text,
                           analysis.state AS analysis_state, analysis.classification,
                           analysis.confidence, analysis.amount_candidate, analysis.project_label,
                           analysis.evidence_text, analysis.error_code
@@ -399,7 +453,7 @@ def list_unassigned_text_messages(limit: int = 100, offset: int = 0) -> list[dic
         ).mappings().all()
     return [
         {"message_row_id": int(row["message_row_id"]), "message_id": int(row["message_id"]),
-         "sent_at": row["sent_at"].isoformat(), "text": row["text"],
+         "sent_at": row["sent_at"].isoformat(), "sender_id": row["sender_id"], "text": row["text"],
          "analysis_state": row["analysis_state"], "classification": row["classification"],
          "confidence": row["confidence"],
          "suggested_amount": str(row["amount_candidate"]) if row["amount_candidate"] is not None else None,
@@ -474,6 +528,16 @@ def reassign_text_receipt_project(text_receipt_id: int, project_id: int) -> dict
         if not row:
             raise ProjectStoreError("text_receipt_not_found", 404)
     return {"id": int(row["id"]), "project_id": int(row["project_id"])}
+
+
+def delete_text_receipt(text_receipt_id: int) -> None:
+    with engine.begin() as connection:
+        row = connection.execute(
+            text("DELETE FROM text_receipts WHERE id = :id RETURNING id"),
+            {"id": text_receipt_id},
+        ).first()
+        if not row:
+            raise ProjectStoreError("text_receipt_not_found", 404)
 
 
 def ignore_text_message(message_row_id: int) -> None:

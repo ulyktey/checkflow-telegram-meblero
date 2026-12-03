@@ -16,7 +16,7 @@ type IngestionStatus = {
   sources: TelegramSource[];
 };
 type AlbumMedia = { id: number; mime_type: string | null; size_bytes: number | null; download_state: string };
-type AlbumMessage = { row_id: number; message_id: number; sent_at: string; text: string | null; media: AlbumMedia[] };
+type AlbumMessage = { row_id: number; message_id: number; sent_at: string; sender_id: string | null; text: string | null; media: AlbumMedia[] };
 type ReceiptAlbum = {
   id: number;
   grouped_id: string | null;
@@ -27,7 +27,7 @@ type ReceiptAlbum = {
   messages: AlbumMessage[];
 };
 type Project = { id: number; name: string; created_from: string; created_at: string; receipt_count: number; is_archived: boolean };
-type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; source_type: "image" | "text"; source_text: string | null; message_id: number; sent_at: string; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string };
+type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; source_type: "image" | "text"; source_text: string | null; message_id: number; sent_at: string; sender_id: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string };
 type AppView = "settings" | "inbox" | "projects" | "review" | "export";
 type ProjectSummary = {
   project_id: number; project_name: string; created_at: string | null;
@@ -36,11 +36,12 @@ type ProjectSummary = {
 };
 type UnassignedMedia = {
   media_id: number; mime_type: string | null; size_bytes: number | null; download_state: string;
-  message_id: number; sent_at: string; text: string | null; label_candidate: string | null;
-  association_status: string | null;
+  message_id: number; sent_at: string; text: string | null; chat_id: string; sender_id: string | null; grouped_id: string | null;
+  label_candidate: string | null; association_status: string | null;
+  label_evidence: Array<{ text?: string; message_id?: number; kind: string }>;
 };
 type UnassignedTextMessage = {
-  message_row_id: number; message_id: number; sent_at: string; text: string;
+  message_row_id: number; message_id: number; sent_at: string; sender_id: string | null; text: string;
   analysis_state: string | null; classification: "expense" | "not_expense" | "unclear" | null;
   confidence: string | null; suggested_amount: string | null; suggested_project: string | null;
   analysis_evidence: string | null; analysis_error_code: string | null;
@@ -57,13 +58,13 @@ type ExtractionRecord = {
 };
 type ReviewQueueItem = {
   media_id: number; mime_type: string | null; download_state: string; message_id: number;
-  sent_at: string; source_text: string | null; chat_label: string | null; status: string;
+  sent_at: string; sender_id: string | null; project_id: number | null; source_text: string | null; chat_label: string | null; status: string;
   payable_total: string | null; currency: string | null; amount_missing: boolean; extraction_status: string;
 };
 type ReviewEvent = { id: number; reviewer_email: string; action: string; before: Record<string, unknown>; after: Record<string, unknown>; created_at: string };
 type ReviewDetail = {
   media_id: number; image_url: string; mime_type: string | null; download_state: string;
-  message_id: number; sent_at: string; source_text: string | null; chat_id: string;
+  message_id: number; sent_at: string; sender_id: string | null; source_text: string | null; chat_id: string;
   chat_title: string | null; grouped_id: string | null; chat_label: string | null;
   label_source: string; association_status: string; label_evidence: Array<{text?: string; message_id?: number}>;
   extraction_status: string; last_error_code: string | null;
@@ -74,6 +75,7 @@ type ReviewDetail = {
   history: ReviewEvent[];
 };
 type ReviewDraft = { payable_total: string; currency: string; receipt_date: string; document_type: string; payment_mark: string; project_id: string };
+type ConfirmationOptions = { title: string; message: string; confirmLabel?: string; tone?: "danger" | "primary" };
 
 const labels: Record<string, string> = {
   idle: "Очікує", queued: "У черзі", running: "Виконується", error: "Помилка",
@@ -192,7 +194,7 @@ async function api<T>(path: string, options: RequestInit = {}, csrfToken?: strin
 function App() {
   const [view, setView] = React.useState<AppView>(() => {
     const route = window.location.hash.slice(1);
-    return ["settings", "projects", "review", "export"].includes(route) ? route as AppView : "settings";
+    return ["settings", "projects", "review", "export"].includes(route) ? route as AppView : "projects";
   });
   const [initialLoading, setInitialLoading] = React.useState(true);
   const [csrfToken, setCsrfToken] = React.useState("");
@@ -207,10 +209,19 @@ function App() {
   const [showProjectCreate, setShowProjectCreate] = React.useState(false);
   const [projectReceipts, setProjectReceipts] = React.useState<ProjectReceipt[]>([]);
   const [projectLoading, setProjectLoading] = React.useState(false);
+  const [projectReviewModal, setProjectReviewModal] = React.useState(false);
   const [projectHasMore, setProjectHasMore] = React.useState(false);
   const [projectLoadingMore, setProjectLoadingMore] = React.useState(false);
+  const [projectReceiptDateFrom, setProjectReceiptDateFrom] = React.useState("");
+  const [projectReceiptDateTo, setProjectReceiptDateTo] = React.useState("");
+  const [projectReceiptDateBasis, setProjectReceiptDateBasis] = React.useState<"message" | "receipt">("message");
+  const projectReceiptFiltersRef = React.useRef({ dateFrom: "", dateTo: "", dateBasis: "message" as "message" | "receipt" });
   const [reviewSearch, setReviewSearch] = React.useState("");
   const [reviewStatusFilter, setReviewStatusFilter] = React.useState("actionable");
+  const [reviewDateFrom, setReviewDateFrom] = React.useState("");
+  const [reviewDateTo, setReviewDateTo] = React.useState("");
+  const [reviewProjectId, setReviewProjectId] = React.useState("");
+  const reviewFiltersRef = React.useRef({ dateFrom: "", dateTo: "", projectId: "" });
   const [unassignedSearch, setUnassignedSearch] = React.useState("");
   const [projectSummaries, setProjectSummaries] = React.useState<ProjectSummary[]>([]);
   const [projectPage, setProjectPage] = React.useState(1);
@@ -227,12 +238,17 @@ function App() {
   const [reviewQueue, setReviewQueue] = React.useState<ReviewQueueItem[]>([]);
   const [reviewDetail, setReviewDetail] = React.useState<ReviewDetail | null>(null);
   const [reviewDraft, setReviewDraft] = React.useState<ReviewDraft | null>(null);
+  const [imageZoom, setImageZoom] = React.useState(1);
   const [duplicateTargetId, setDuplicateTargetId] = React.useState("");
   const [newProjectName, setNewProjectName] = React.useState("");
   const [assignments, setAssignments] = React.useState<Record<number, string>>({});
   const [textReceiptDrafts, setTextReceiptDrafts] = React.useState<Record<number, { projectId: string; amount: string }>>({});
   const [dialogs, setDialogs] = React.useState<Dialog[]>([]);
   const [selectedDialog, setSelectedDialog] = React.useState("");
+  const [confirmation, setConfirmation] = React.useState<ConfirmationOptions | null>(null);
+  const confirmationResolver = React.useRef<((confirmed: boolean) => void) | null>(null);
+  const confirmationCancelButton = React.useRef<HTMLButtonElement | null>(null);
+  const confirmationOpener = React.useRef<HTMLElement | null>(null);
   const [sourceIntervals, setSourceIntervals] = React.useState<Record<number, number>>({});
   const [apiId, setApiId] = React.useState("");
   const [apiHash, setApiHash] = React.useState("");
@@ -249,6 +265,41 @@ function App() {
   const [busy, setBusy] = React.useState(false);
   const pollSuccessMarker = pollStatus?.sources.filter((source) => source.last_successful_poll_at).map((source) => `${source.id}:${source.last_successful_poll_at}`).join("|") ?? "";
   const pollBusy = pollStatus?.sources.some((source) => source.poll_status === "queued" || source.poll_status === "running") ?? false;
+
+  function settleConfirmation(confirmed: boolean) {
+    confirmationResolver.current?.(confirmed);
+    confirmationResolver.current = null;
+    setConfirmation(null);
+    window.setTimeout(() => confirmationOpener.current?.focus(), 0);
+  }
+
+  function askConfirmation(options: ConfirmationOptions): Promise<boolean> {
+    return new Promise((resolve) => {
+      confirmationOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      confirmationResolver.current = resolve;
+      setConfirmation(options);
+    });
+  }
+
+  React.useEffect(() => {
+    if (!confirmation) return;
+    confirmationCancelButton.current?.focus();
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        settleConfirmation(false);
+      }
+      if (event.key === "Tab") {
+        event.preventDefault();
+        const active = document.activeElement;
+        const confirmButton = document.querySelector<HTMLButtonElement>(".confirmation-dialog-confirm");
+        if (active === confirmButton) confirmationCancelButton.current?.focus();
+        else confirmButton?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmation]);
 
   React.useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -305,15 +356,45 @@ function App() {
   }, []);
 
   const refreshReviewQueue = React.useCallback(async () => {
-    const result = await api<{ receipts: ReviewQueueItem[]; pagination?: { has_more: boolean } }>("/api/v1/receipts/review-queue?limit=100");
+    const filters = reviewFiltersRef.current;
+    const params = new URLSearchParams({ limit: "100", status: "all" });
+    if (filters.dateFrom) params.set("date_from", filters.dateFrom);
+    if (filters.dateTo) params.set("date_to", filters.dateTo);
+    if (filters.projectId) params.set("project_id", filters.projectId);
+    const result = await api<{ receipts: ReviewQueueItem[]; pagination?: { has_more: boolean } }>(`/api/v1/receipts/review-queue?${params}`);
     setReviewQueue(result.receipts);
     setReviewHasMore(result.pagination?.has_more ?? false);
   }, []);
 
   async function loadMoreReviewQueue() {
-    const result = await api<{ receipts: ReviewQueueItem[]; pagination: { has_more: boolean } }>(`/api/v1/receipts/review-queue?limit=100&offset=${reviewQueue.length}`);
+    const filters = reviewFiltersRef.current;
+    const params = new URLSearchParams({ limit: "100", offset: String(reviewQueue.length), status: "all" });
+    if (filters.dateFrom) params.set("date_from", filters.dateFrom);
+    if (filters.dateTo) params.set("date_to", filters.dateTo);
+    if (filters.projectId) params.set("project_id", filters.projectId);
+    const result = await api<{ receipts: ReviewQueueItem[]; pagination: { has_more: boolean } }>(`/api/v1/receipts/review-queue?${params}`);
     setReviewQueue((current) => [...current, ...result.receipts]);
     setReviewHasMore(result.pagination.has_more);
+  }
+
+  function applyReviewFilters(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (reviewDateFrom && reviewDateTo && reviewDateFrom > reviewDateTo) {
+      setError(errorMessages.invalid_date_range);
+      return;
+    }
+    reviewFiltersRef.current = { dateFrom: reviewDateFrom, dateTo: reviewDateTo, projectId: reviewProjectId };
+    setReviewQueue([]);
+    void act(refreshReviewQueue);
+  }
+
+  function clearReviewFilters() {
+    setReviewDateFrom("");
+    setReviewDateTo("");
+    setReviewProjectId("");
+    reviewFiltersRef.current = { dateFrom: "", dateTo: "", projectId: "" };
+    setReviewQueue([]);
+    void act(refreshReviewQueue);
   }
 
   async function loadMoreUnassigned() {
@@ -351,11 +432,21 @@ function App() {
   React.useEffect(() => {
     const syncRoute = () => {
       const route = window.location.hash.slice(1);
-      setView(["settings", "projects", "review", "export"].includes(route) ? route as AppView : "settings");
+      setView(["settings", "projects", "review", "export"].includes(route) ? route as AppView : "projects");
+      setProjectReviewModal(false);
     };
     window.addEventListener("hashchange", syncRoute);
     return () => window.removeEventListener("hashchange", syncRoute);
   }, []);
+
+  React.useEffect(() => {
+    if (!projectReviewModal) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setProjectReviewModal(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [projectReviewModal]);
 
   React.useEffect(() => {
     void refreshProjectSummaries().catch(() => undefined);
@@ -561,8 +652,8 @@ function App() {
     });
   }
 
-  function removeSource(source: TelegramSource) {
-    if (!window.confirm(`Припинити моніторинг чату «${source.title}»? Уже імпортовані чеки залишаться.`)) return;
+  async function removeSource(source: TelegramSource) {
+    if (!(await askConfirmation({ title: "Припинити моніторинг?", message: `Чат «${source.title}» більше не перевірятиметься. Уже імпортовані чеки залишаться.`, confirmLabel: "Припинити", tone: "danger" }))) return;
     void act(async () => {
       await api(`/api/v1/settings/telegram/sources/${source.id}`, { method: "DELETE" }, csrfToken);
       await refreshStatus();
@@ -570,8 +661,8 @@ function App() {
     });
   }
 
-  function disconnect() {
-    if (!window.confirm("Від’єднати цей обліковий запис Telegram? Імпортовані чеки залишаться.")) return;
+  async function disconnect() {
+    if (!(await askConfirmation({ title: "Від’єднати Telegram?", message: "Імпортовані чеки й повідомлення залишаться у робочому просторі.", confirmLabel: "Від’єднати", tone: "danger" }))) return;
     void act(async () => {
       await api("/api/v1/settings/telegram/connection", { method: "DELETE" }, csrfToken);
       setDialogs([]);
@@ -581,8 +672,12 @@ function App() {
     });
   }
 
-  async function openReview(mediaId: number) {
+  async function openReview(mediaId: number, inProjectModal = false) {
     setError("");
+    setProjectReviewModal(inProjectModal);
+    setReviewDetail(null);
+    setReviewDraft(null);
+    setImageZoom(1);
     try {
       const result = await api<ReviewDetail>(`/api/v1/receipts/${mediaId}`);
       setReviewDetail(result);
@@ -608,6 +703,10 @@ function App() {
     }
     setSelectedProjectId(projectId);
     setProjectReceipts([]);
+    setProjectReceiptDateFrom("");
+    setProjectReceiptDateTo("");
+    setProjectReceiptDateBasis("message");
+    projectReceiptFiltersRef.current = { dateFrom: "", dateTo: "", dateBasis: "message" };
     setProjectLoading(true);
     try {
       const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${projectId}/receipts?limit=100`);
@@ -620,6 +719,72 @@ function App() {
     }
   }
 
+  async function refreshSelectedProjectReceipts() {
+    if (selectedProjectId === null) return;
+    const filters = projectReceiptFiltersRef.current;
+    const params = new URLSearchParams({ limit: "100", date_basis: filters.dateBasis });
+    if (filters.dateFrom) params.set("date_from", filters.dateFrom);
+    if (filters.dateTo) params.set("date_to", filters.dateTo);
+    const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${selectedProjectId}/receipts?${params}`);
+    setProjectReceipts(result.receipts);
+    setProjectHasMore(result.pagination.has_more);
+  }
+
+  function applyProjectReceiptFilters(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (projectReceiptDateFrom && projectReceiptDateTo && projectReceiptDateFrom > projectReceiptDateTo) {
+      setError(errorMessages.invalid_date_range);
+      return;
+    }
+    projectReceiptFiltersRef.current = { dateFrom: projectReceiptDateFrom, dateTo: projectReceiptDateTo, dateBasis: projectReceiptDateBasis };
+    setProjectReceipts([]);
+    void act(refreshSelectedProjectReceipts);
+  }
+
+  function clearProjectReceiptFilters() {
+    setProjectReceiptDateFrom("");
+    setProjectReceiptDateTo("");
+    setProjectReceiptDateBasis("message");
+    projectReceiptFiltersRef.current = { dateFrom: "", dateTo: "", dateBasis: "message" };
+    setProjectReceipts([]);
+    void act(refreshSelectedProjectReceipts);
+  }
+
+  async function deleteTextReceipt(textReceiptId: number, title: string) {
+    if (!(await askConfirmation({ title: "Видалити текстовий чек?", message: `Чек «${title}» буде назавжди видалено. Цю дію не можна скасувати.`, confirmLabel: "Видалити", tone: "danger" }))) return;
+    void act(async () => {
+      await api(`/api/v1/text-receipts/${textReceiptId}`, { method: "DELETE" }, csrfToken);
+      await Promise.all([refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]);
+      setMessage("Текстовий чек видалено.");
+    });
+  }
+
+  async function deleteUnassignedMedia(mediaId: number, title: string) {
+    if (!(await askConfirmation({ title: "Видалити фото?", message: `Фото «${title}» і його локальний файл буде назавжди видалено.`, confirmLabel: "Видалити фото", tone: "danger" }))) return;
+    void act(async () => {
+      await api(`/api/v1/media/${mediaId}`, { method: "DELETE" }, csrfToken);
+      await Promise.all([refreshProjectData(), refreshProjectSummaries(), refreshAlbums(), refreshReviewQueue()]);
+      setMessage("Фото й локальний файл видалено.");
+    });
+  }
+
+  async function deleteUnassignedTextMessage(item: UnassignedTextMessage) {
+    if (!(await askConfirmation({ title: "Видалити повідомлення?", message: `Повідомлення №${item.message_id} буде видалено з робочого простору разом із локальним текстом.`, confirmLabel: "Видалити", tone: "danger" }))) return;
+    void act(async () => {
+      await api(`/api/v1/messages/${item.message_row_id}`, { method: "DELETE" }, csrfToken);
+      await refreshProjectData();
+      setMessage("Повідомлення видалено.");
+    });
+  }
+
+  function rejectProjectReceipt(mediaId: number) {
+    void act(async () => {
+      await api(`/api/v1/receipts/${mediaId}/reject`, { method: "POST", body: "{}" }, csrfToken);
+      await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]);
+      setMessage("Чек відхилено.");
+    });
+  }
+
   async function archiveProject(projectId: number) {
     await api(`/api/v1/projects/${projectId}/archive`, { method: "POST", body: "{}" }, csrfToken);
     if (selectedProjectId === projectId) setSelectedProjectId(null);
@@ -628,7 +793,7 @@ function App() {
   }
 
   async function removeProject(projectId: number, projectName: string) {
-    const confirmed = window.confirm(`Назавжди видалити проєкт «${projectName}» разом з усіма його чеками та файлами зображень? Дію не можна скасувати.`);
+    const confirmed = await askConfirmation({ title: "Видалити проєкт?", message: `Проєкт «${projectName}», усі його чеки та локальні зображення буде видалено. Цю дію не можна скасувати.`, confirmLabel: "Видалити проєкт", tone: "danger" });
     if (!confirmed) return;
     await act(async () => {
       const result = await api<{ project: { deleted_image_receipts: number; deleted_text_receipts: number; cleanup_failed_files: number; freed_bytes: number } }>(`/api/v1/projects/${projectId}`, { method: "DELETE" }, csrfToken);
@@ -651,7 +816,11 @@ function App() {
     if (selectedProjectId === null) return;
     setProjectLoadingMore(true);
     try {
-      const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${selectedProjectId}/receipts?limit=100&offset=${projectReceipts.length}`);
+      const filters = projectReceiptFiltersRef.current;
+      const params = new URLSearchParams({ limit: "100", offset: String(projectReceipts.length), date_basis: filters.dateBasis });
+      if (filters.dateFrom) params.set("date_from", filters.dateFrom);
+      if (filters.dateTo) params.set("date_to", filters.dateTo);
+      const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${selectedProjectId}/receipts?${params}`);
       setProjectReceipts((current) => [...current, ...result.receipts]);
       setProjectHasMore(result.pagination.has_more);
     } catch (reason) {
@@ -688,7 +857,7 @@ function App() {
     void act(async () => {
       const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}`, { method: "PATCH", body: JSON.stringify(reviewPayload()) }, csrfToken);
       applyReviewResponse(result);
-      await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries()]);
+      await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]);
       setMessage("Зміни до чека збережено. Початковий результат розпізнавання не змінено.");
     });
   }
@@ -698,7 +867,7 @@ function App() {
     void act(async () => {
       const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}/confirm`, { method: "POST", body: JSON.stringify(reviewPayload()) }, csrfToken);
       applyReviewResponse(result);
-      await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries()]);
+      await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]);
       setMessage("Чек підтверджено.");
     });
   }
@@ -708,8 +877,7 @@ function App() {
     void act(async () => {
       const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}/${action}`, { method: "POST", body: "{}" }, csrfToken);
       applyReviewResponse(result);
-      await refreshReviewQueue();
-      await refreshProjectSummaries();
+      await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]);
       setMessage(action === "reject" ? "Чек відхилено." : "Чек позначено як можливий дублікат.");
     });
   }
@@ -735,7 +903,7 @@ function App() {
     review: { eyebrow: "Перевірка людиною", title: "Перевірка чеків", description: "Виправляйте розпізнані дані та фіксуйте рішення щодо чеків." },
     export: { eyebrow: "Звіти", title: "Експорт проєктів", description: "Завантажте впорядкований Excel-звіт із підсумками та розпізнаними чеками." },
   };
-  const visibleUnassigned = unassigned.filter((receipt) => `${receipt.label_candidate ?? ""} ${receipt.text ?? ""} ${receipt.message_id}`.toLocaleLowerCase().includes(unassignedSearch.toLocaleLowerCase()));
+  const visibleUnassigned = unassigned.filter((receipt) => `${receipt.label_candidate ?? ""} ${receipt.text ?? ""} ${receipt.label_evidence.map((item) => item.text ?? "").join(" ")} ${receipt.message_id}`.toLocaleLowerCase().includes(unassignedSearch.toLocaleLowerCase()));
   const visibleUnassignedMessages = unassignedMessages.filter((item) => `${item.text} ${item.message_id}`.toLocaleLowerCase().includes(unassignedSearch.toLocaleLowerCase()));
   const visibleReviewQueue = reviewQueue.filter((receipt) => {
     const matchesStatus = reviewStatusFilter === "all"
@@ -775,16 +943,58 @@ function App() {
     });
   }
 
+  const reviewDetailPanel = (
+!reviewDetail || !reviewDraft ? <article className="panel review-empty"><div className="empty-callout">Оберіть зображення, щоб переглянути чек, розпізнані дані та повідомлення-джерело.</div></article> : <article className="panel review-detail">
+            <div className="panel-heading"><div><p className="eyebrow">Чек №{reviewDetail.media_id}</p><h3>{reviewStateLabel(reviewDetail.review.status, reviewDetail.extraction_status, reviewDetail.review.payable_total, reviewDetail.review.currency, reviewDetail.review.confirmation_source)}</h3></div><span className={`state-tag ${reviewDetail.review.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(reviewDetail.review.status, reviewDetail.extraction_status, reviewDetail.review.payable_total, reviewDetail.review.currency, reviewDetail.review.confirmation_source)}</span></div>
+            {reviewDetail.download_state === "downloaded" && <div className="receipt-image-viewer">
+              <div className="receipt-image-controls" role="group" aria-label="Масштаб зображення чека">
+                <button className="button button-secondary" type="button" aria-label="Зменшити чек" title="Зменшити" disabled={imageZoom <= 0.5} onClick={() => setImageZoom((zoom) => Math.max(0.5, zoom - 0.25))}>−</button>
+                <span aria-live="polite">{Math.round(imageZoom * 100)}%</span>
+                <button className="button button-secondary" type="button" aria-label="Збільшити чек" title="Збільшити" disabled={imageZoom >= 3} onClick={() => setImageZoom((zoom) => Math.min(3, zoom + 0.25))}>+</button>
+                <button className="button button-secondary" type="button" disabled={imageZoom === 1} onClick={() => setImageZoom(1)}>100%</button>
+              </div>
+              <div className="receipt-image-viewport">
+                <img className="receipt-image" style={{ width: `${imageZoom * 100}%` }} src={reviewDetail.image_url} alt={`Оригінал чека з повідомлення Telegram ${reviewDetail.message_id}`} />
+              </div>
+            </div>}
+            {reviewDetail.exact_duplicate_of_media_id !== null && <div className="model-candidate">Точний дублікат зображення чека №{reviewDetail.exact_duplicate_of_media_id}. Зображення збережено, повторне розпізнавання не виконувалося. <button className="button button-secondary" onClick={() => void openReview(reviewDetail.exact_duplicate_of_media_id!, projectReviewModal)}>Відкрити оригінальний чек</button></div>}
+            <div className="source-context"><strong>{reviewDetail.chat_title ?? `Чат Telegram ${reviewDetail.chat_id}`}</strong><span>Дата на чеку: {reviewDetail.review.receipt_date ?? reviewDetail.extraction.receipt_date ?? "не визначена"}</span><span>Дата повідомлення в Telegram: {localDate(reviewDetail.sent_at)} · №{reviewDetail.message_id}</span>{reviewDetail.sender_id && <span>Автор повідомлення: ID {reviewDetail.sender_id}</span>}<span>Файл: {reviewDetail.mime_type ?? "тип не визначено"} · {labelFor(reviewDetail.download_state)}</span>{reviewDetail.grouped_id && <span>Альбом {reviewDetail.grouped_id}</span>}{reviewDetail.source_text && <p>{reviewDetail.source_text}</p>}{reviewDetail.chat_label && <p>Підпис чату: {reviewDetail.chat_label} · {labelFor(reviewDetail.label_source)}</p>}{reviewDetail.label_evidence.map((item, index) => item.text && <small key={`${item.message_id}-${index}`}>Повідомлення-джерело {item.message_id}: {item.text}</small>)}</div>
+            <div className="review-status-line"><span>Розпізнавання: {labelFor(reviewDetail.extraction_status)}</span>{reviewDetail.last_error_code && <span className="poll-error">Проблема: {errorMessages[reviewDetail.last_error_code] ?? "Помилка обробки"}</span>}</div>
+            {reviewDetail.extraction.payable_total && !reviewDetail.review.currency && <p className="model-candidate">Суму розпізнано, але валюту не визначено. Для підсумків за проєктом потрібна валюта.</p>}
+            {reviewDetail.extraction.model && <div className="extraction-provenance">Модель {reviewDetail.extraction.model} · версія запиту {reviewDetail.extraction.prompt_version} · SHA-256 зображення: {reviewDetail.image_sha256}</div>}
+            {(reviewDetail.extraction.evidence_text || reviewDetail.extraction.printed_project_label) && <div className="model-output">{reviewDetail.extraction.evidence_text && <p>Дані з чека: {reviewDetail.extraction.evidence_text}</p>}{reviewDetail.extraction.printed_project_label && <p>Підпис проєкту на чеку: {reviewDetail.extraction.printed_project_label}</p>}</div>}
+            <form className="review-form" onSubmit={(event) => { event.preventDefault(); saveReview(); }}>
+              <label>Сума до сплати<input type="number" min="0" step="0.0001" value={reviewDraft.payable_total} onChange={(event) => setReviewDraft({ ...reviewDraft, payable_total: event.target.value })} placeholder="Суму не вказано" /></label>
+              <label>Валюта<input value={reviewDraft.currency} onChange={(event) => setReviewDraft({ ...reviewDraft, currency: event.target.value.toUpperCase() })} maxLength={3} placeholder="UAH" /></label>
+              <label>Дата чека<input type="date" lang="uk-UA" value={reviewDraft.receipt_date} onChange={(event) => setReviewDraft({ ...reviewDraft, receipt_date: event.target.value })} /></label>
+              <label>Тип документа<select value={reviewDraft.document_type} onChange={(event) => setReviewDraft({ ...reviewDraft, document_type: event.target.value })}>{["receipt", "invoice", "order_confirmation", "other", "unknown"].map((value) => <option key={value} value={value}>{labelFor(value)}</option>)}</select></label>
+              <label>Статус оплати<select value={reviewDraft.payment_mark} onChange={(event) => setReviewDraft({ ...reviewDraft, payment_mark: event.target.value })}>{["paid", "unpaid", "partial", "unknown"].map((value) => <option key={value} value={value}>{labelFor(value)}</option>)}</select></label>
+              <label>Проєкт<select value={reviewDraft.project_id} onChange={(event) => setReviewDraft({ ...reviewDraft, project_id: event.target.value })}><option value="">Проєкт не вибрано</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+              {reviewDetail.extraction.amount_candidate && <p className="model-candidate">Модель пропонує суму: {reviewDetail.extraction.amount_candidate} · тип суми {labelFor(reviewDetail.extraction.amount_role)} · впевненість {labelFor(reviewDetail.extraction.amount_confidence)}</p>}
+              {reviewDetail.extraction.uncertainty_reason && <p className="model-candidate">Примітка моделі: {reviewDetail.extraction.uncertainty_reason}</p>}
+              <div className="action-row review-actions"><button className="button button-secondary" type="submit" disabled={busy}>Зберегти виправлення</button><button className="button button-primary" type="button" onClick={confirmReview} disabled={busy}>Підтвердити чек</button><button className="button button-danger-quiet" type="button" onClick={() => receiptDecision("reject")} disabled={busy}>Відхилити</button><button className="button button-secondary" type="button" disabled={busy || !reviewDraft.project_id || reviewDraft.project_id === String(reviewDetail.review.project_id)} onClick={() => void act(async () => { const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}`, { method: "PATCH", body: JSON.stringify({ project_id: Number(reviewDraft.project_id) }) }, csrfToken); applyReviewResponse(result); await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]); setMessage("Чек перенесено до вибраного проєкту."); })}>Перенести до проєкту</button><button className="button button-secondary" type="button" onClick={() => receiptDecision("possible-duplicate")} disabled={busy}>Позначити як можливий дублікат</button></div>
+            </form>
+            {reviewDetail.possible_duplicate_matches.length > 0 && <div className="duplicate-resolution"><h4>Можливі дублікати</h4>{reviewDetail.possible_duplicate_matches.map((match) => <div className="model-candidate" key={match.match_id}><label><input type="radio" name="duplicate-target" value={match.media_id} checked={duplicateTargetId === String(match.media_id)} onChange={() => setDuplicateTargetId(String(match.media_id))} /> Чек №{match.media_id} · повідомлення {match.message_id} · {match.currency ?? ""} {match.payable_total ?? "суму не визначено"} · збіг {Math.round(match.similarity_score * 100)}%</label><small>Підстава: {match.reasons.join(", ")}</small></div>)}<div className="action-row"><button className="button button-danger-quiet" onClick={() => resolveDuplicate(true)} disabled={busy || !duplicateTargetId}>Підтвердити дублікат</button><button className="button button-secondary" onClick={() => resolveDuplicate(false)} disabled={busy || !duplicateTargetId}>Не є дублікатом</button></div></div>}
+            {reviewDetail.review.status === "possible_duplicate" && reviewDetail.possible_duplicate_matches.length === 0 && <div className="duplicate-resolution"><p>Цей чек вручну позначено як можливий дублікат.</p><label>Дублікат чека<select value={duplicateTargetId} onChange={(event) => setDuplicateTargetId(event.target.value)}><option value="">Оберіть інше зображення</option>{reviewQueue.filter((item) => item.media_id !== reviewDetail.media_id).map((item) => <option key={item.media_id} value={item.media_id}>Зображення {item.media_id} · повідомлення {item.message_id}</option>)}</select></label><div className="action-row"><button className="button button-danger-quiet" onClick={() => resolveDuplicate(true)} disabled={busy || !duplicateTargetId}>Підтвердити дублікат</button><button className="button button-secondary" onClick={() => resolveDuplicate(false)} disabled={busy}>Зняти позначку</button></div></div>}
+            <div className="review-history"><h4>Історія виправлень і рішень</h4>{reviewDetail.history.length === 0 ? <p>Змін від користувача ще немає.</p> : reviewDetail.history.map((event) => <details key={event.id}><summary>{labelFor(event.action)} · {event.reviewer_email === "automatic@receipt-inbox.local" ? "Автоматичне розпізнавання" : event.reviewer_email} · {localDate(event.created_at)}</summary><pre>{JSON.stringify({ До: localizedHistory(event.before), Після: localizedHistory(event.after) }, null, 2)}</pre></details>)}</div>
+          </article>
+  );
+
   return (
     <main className="shell">
       <a className="skip-link" href="#workspace-content">Перейти до основного вмісту</a>
       <header className="topbar">
         <div className="brand-mark" aria-hidden="true">R</div>
         <div><p className="eyebrow">Приватний робочий простір</p><h1>Вхідні чеки</h1></div>
-        <span className="secure-pill">Доступ захищено</span>
+        <div className="topbar-actions">
+          <span className="secure-pill">Доступ захищено</span>
+          <button className="settings-gear" type="button" aria-label="Відкрити налаштування" title="Налаштування" onClick={() => { window.history.pushState(null, "", "#settings"); setView("settings"); setProjectReviewModal(false); setError(""); }}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.25a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5Z"/><path d="m19.4 13.5 1.1.86-1.1 1.9-1.33-.5a7.86 7.86 0 0 1-1.48.86l-.24 1.4h-2.2l-.25-1.4a7.86 7.86 0 0 1-1.48-.86l-1.32.5-1.1-1.9 1.1-.86a7.6 7.6 0 0 1 0-1.7l-1.1-.86 1.1-1.9 1.32.5a7.86 7.86 0 0 1 1.48-.86l.25-1.4h2.2l.24 1.4a7.86 7.86 0 0 1 1.48.86l1.33-.5 1.1 1.9-1.1.86a7.6 7.6 0 0 1 0 1.7Z"/></svg>
+          </button>
+        </div>
       </header>
       <nav className="primary-nav" aria-label="Головна навігація">
-        {([ ["settings", "Налаштування"], ["projects", "Проєкти"], ["review", "Перевірка"], ["export", "Експорт"] ] as Array<[AppView, string]>).map(([key, label]) => <button key={key} type="button" className={`nav-item ${view === key ? "active" : ""}`} aria-current={view === key ? "page" : undefined} onClick={() => { window.history.pushState(null, "", `#${key}`); setView(key); setError(""); }}>
+        {([ ["projects", "Проєкти"], ["review", "Перевірка"], ["export", "Експорт"] ] as Array<[AppView, string]>).map(([key, label]) => <button key={key} type="button" className={`nav-item ${view === key ? "active" : ""}`} aria-current={view === key ? "page" : undefined} onClick={() => { window.history.pushState(null, "", `#${key}`); setView(key); setProjectReviewModal(false); setError(""); }}>
           {label}{key === "review" && actionableReviewCount > 0 && <span className="nav-count">{actionableReviewCount}</span>}
         </button>)}
       </nav>
@@ -866,7 +1076,7 @@ function App() {
         {albums.length === 0 ? <div className="empty-callout">Імпортованих повідомлень із чеками ще немає. Перевірте джерело, щоб завантажити нові повідомлення.</div> : <div className="album-list">{albums.map((album) => <article className="album-card" key={album.id}>
           <div className="album-card-heading"><div><span className="saved-label">{album.grouped_id ? "Фотоальбом Telegram" : "Повідомлення з чеком"} · {quantity(album.messages.reduce((count, item) => count + item.media.length, 0), "зображення", "зображення", "зображень")}</span><h3>{album.label_candidate ?? (album.association_status === "needs_review" ? "Потрібно перевірити текст" : "Немає текстового підпису")}</h3></div><span className={`state-tag ${album.association_status === "resolved" ? "good" : ""}`}>{labelFor(album.association_status)}</span></div>
           {album.label_evidence.length > 0 && <div className="album-evidence"><strong>Текст із повідомлень</strong>{album.label_evidence.map((item, index) => <p key={`${item.message_id ?? "evidence"}-${index}`}>{item.text ?? "Поруч є інший альбом"}{item.message_id ? ` · повідомлення ${item.message_id}` : ""}</p>)}</div>}
-          <div className="album-messages">{album.messages.map((item) => <div className="album-message" key={item.row_id}><div className="album-message-meta"><strong>Повідомлення {item.message_id}</strong><time>{localDate(item.sent_at)}</time></div>{item.text && <p>{item.text}</p>}{item.media.map((media, index) => <div className="document-candidate" key={media.id}><strong>Зображення {index + 1}</strong><span>{media.mime_type ?? "Зображення"} · {labelFor(media.download_state)}{media.size_bytes ? ` · ${Math.round(media.size_bytes / 1024)} КБ` : ""}</span></div>)}</div>)}</div>
+          <div className="album-messages">{album.messages.map((item) => <div className="album-message" key={item.row_id}><div className="album-message-meta"><strong>Повідомлення {item.message_id}{item.sender_id ? ` · Автор ID ${item.sender_id}` : ""}</strong><time>{localDate(item.sent_at)}</time></div>{item.text && <p>{item.text}</p>}{item.media.map((media, index) => <div className="document-candidate" key={media.id}><strong>Зображення {index + 1}</strong><span>{media.mime_type ?? "Зображення"} · {labelFor(media.download_state)}{media.size_bytes ? ` · ${Math.round(media.size_bytes / 1024)} КБ` : ""}</span></div>)}</div>)}</div>
         </article>)}</div>}
       </section>}
       {view === "projects" && <>
@@ -884,7 +1094,48 @@ function App() {
           <button className="project-summary-open" type="button" aria-expanded={selectedProjectId === summary.project_id} onClick={() => void openProject(summary.project_id)}><strong>{quantity(receiptsCount, "чек", "чеки", "чеків")}</strong><span>Сума: {formatUAH(totalUAH)}</span><small>{selectedProjectId === summary.project_id ? "Згорнути чеки ↑" : "Переглянути чеки ↓"}</small></button>
           {selectedProjectId === summary.project_id && <div className="project-accordion" aria-label={`Чеки проєкту ${summary.project_name}`}>
             <div className="project-accordion-heading"><strong>Чеки проєкту</strong><div className="action-row"><button className="button button-secondary" onClick={() => void act(() => archiveProject(summary.project_id))} disabled={busy}>Архівувати проєкт</button><button className="button button-danger-quiet" onClick={() => void removeProject(summary.project_id, summary.project_name)} disabled={busy}>Видалити проєкт</button></div></div>
-            {projectLoading ? <div className="loading-callout" role="status"><span className="loading-indicator" /> Завантаження чеків…</div> : projectReceipts.length === 0 ? <div className="empty-callout">У цьому проєкті ще немає чеків.</div> : <div className="project-receipt-list">{projectReceipts.map((receipt, index) => <article className="project-receipt-row" key={receipt.source_type === "image" ? `image-${receipt.media_id}` : `text-${receipt.text_receipt_id}`}><div><strong>Чек №{index + 1} · {receipt.payable_total ? formatUAH(receipt.payable_total) : "Суму ще не визначено"}</strong>{receipt.source_type === "text" && receipt.source_text && <span>Текст Telegram: {receipt.source_text}</span>}</div>{receipt.source_type === "image" && receipt.media_id !== null && <button className="button button-secondary" onClick={() => { window.history.pushState(null, "", "#review"); setView("review"); void openReview(receipt.media_id!); }}>Відкрити чек</button>}{receipt.source_type === "text" && receipt.text_receipt_id !== null && <div className="receipt-reassign"><label htmlFor={`reassign-text-${receipt.text_receipt_id}`}>Перенести до проєкту<select id={`reassign-text-${receipt.text_receipt_id}`} value={textReceiptAssignments[receipt.text_receipt_id] ?? String(selectedProjectId)} onChange={(event) => setTextReceiptAssignments((current) => ({ ...current, [receipt.text_receipt_id!]: event.target.value }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><button className="button button-secondary" disabled={busy || !textReceiptAssignments[receipt.text_receipt_id] || textReceiptAssignments[receipt.text_receipt_id] === String(selectedProjectId)} onClick={() => void act(async () => { const targetProjectId = Number(textReceiptAssignments[receipt.text_receipt_id!]); await api(`/api/v1/text-receipts/${receipt.text_receipt_id}/project`, { method: "PUT", body: JSON.stringify({ project_id: targetProjectId }) }, csrfToken); await Promise.all([refreshProjectData(), refreshProjectSummaries()]); const currentProjectId = selectedProjectId; if (currentProjectId !== null) { const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${currentProjectId}/receipts?limit=100`); setProjectReceipts(result.receipts); setProjectHasMore(result.pagination.has_more); } setTextReceiptAssignments((current) => { const next = { ...current }; delete next[receipt.text_receipt_id!]; return next; }); setMessage("Текстовий чек перенесено до іншого проєкту."); })}>Перенести</button></div>}</article>)}</div>}
+            <form className="project-receipt-filters" onSubmit={applyProjectReceiptFilters}>
+              <label>Фільтрувати за<select value={projectReceiptDateBasis} onChange={(event) => setProjectReceiptDateBasis(event.target.value as "message" | "receipt")}><option value="message">Датою повідомлення</option><option value="receipt">Датою на чеку</option></select></label>
+              <label>Від<input type="date" lang="uk-UA" value={projectReceiptDateFrom} onChange={(event) => setProjectReceiptDateFrom(event.target.value)} /></label>
+              <label>До<input type="date" lang="uk-UA" value={projectReceiptDateTo} onChange={(event) => setProjectReceiptDateTo(event.target.value)} /></label>
+              <div className="action-row"><button className="button button-primary" disabled={busy || projectLoading}>Застосувати</button><button className="button button-secondary" type="button" disabled={busy || projectLoading} onClick={clearProjectReceiptFilters}>Очистити</button></div>
+              <small>{projectReceiptDateBasis === "message" ? "Використовується дата публікації повідомлення в Telegram." : "Використовується дата, розпізнана на чеку або виправлена вручну."}</small>
+            </form>
+            {projectLoading ? <div className="loading-callout" role="status"><span className="loading-indicator" /> Завантаження чеків…</div> : projectReceipts.length === 0 ? <div className="empty-callout">{projectReceiptFiltersRef.current.dateFrom || projectReceiptFiltersRef.current.dateTo ? "За вибраним діапазоном чеків немає." : "У цьому проєкті ще немає чеків."}</div> : <div className="project-receipt-list">{projectReceipts.map((receipt, index) => {
+              const title = `Чек №${index + 1} · ${receipt.payable_total ? formatUAH(receipt.payable_total) : "Суму ще не визначено"}`;
+              return <article className="project-receipt-row" key={receipt.source_type === "image" ? `image-${receipt.media_id}` : `text-${receipt.text_receipt_id}`}>
+                <div className="project-receipt-copy">
+                  <strong>{title}</strong>
+                  <span className={`state-tag ${receipt.status === "confirmed" ? "good" : ""}`}>{labelFor(receipt.status)}</span>
+                  <small>Дата на чеку: {receipt.receipt_date ?? "не визначена"}</small>
+                  <small>Повідомлення {receipt.message_id} · {localDate(receipt.sent_at)}{receipt.sender_id ? ` · Автор ID ${receipt.sender_id}` : ""}</small>
+                  {receipt.source_type === "text" && receipt.source_text && <span>Текст Telegram: {receipt.source_text}</span>}
+                </div>
+                <div className="project-receipt-actions">
+                  {receipt.source_type === "image" && receipt.media_id !== null && <>
+                    <button className="button button-secondary" onClick={() => void openReview(receipt.media_id!, true)}>Перевірити чек</button>
+                    {receipt.status !== "rejected" && <button className="button button-danger-quiet" disabled={busy} onClick={() => rejectProjectReceipt(receipt.media_id!)}>Відхилити</button>}
+                  </>}
+                  {receipt.source_type === "text" && receipt.text_receipt_id !== null && <>
+                    <div className="receipt-reassign">
+                      <label htmlFor={`reassign-text-${receipt.text_receipt_id}`}>Перенести до проєкту
+                        <select id={`reassign-text-${receipt.text_receipt_id}`} value={textReceiptAssignments[receipt.text_receipt_id] ?? String(selectedProjectId)} onChange={(event) => setTextReceiptAssignments((current) => ({ ...current, [receipt.text_receipt_id!]: event.target.value }))}>
+                          <option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                        </select>
+                      </label>
+                      <button className="button button-secondary" disabled={busy || !textReceiptAssignments[receipt.text_receipt_id] || textReceiptAssignments[receipt.text_receipt_id] === String(selectedProjectId)} onClick={() => void act(async () => {
+                        const targetProjectId = Number(textReceiptAssignments[receipt.text_receipt_id!]);
+                        await api(`/api/v1/text-receipts/${receipt.text_receipt_id}/project`, { method: "PUT", body: JSON.stringify({ project_id: targetProjectId }) }, csrfToken);
+                        await Promise.all([refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]);
+                        setTextReceiptAssignments((current) => { const next = { ...current }; delete next[receipt.text_receipt_id!]; return next; });
+                        setMessage("Текстовий чек перенесено до іншого проєкту.");
+                      })}>Перенести</button>
+                    </div>
+                    <button className="button button-danger-quiet" disabled={busy} onClick={() => deleteTextReceipt(receipt.text_receipt_id!, title)}>Видалити</button>
+                  </>}
+                </div>
+              </article>;
+            })}</div>}
             {!projectLoading && projectReceipts.length > 0 && <p className="project-receipt-total">Разом: {formatUAH(totalUAH)}</p>}
             {projectHasMore && <button className="button button-secondary load-more" disabled={busy || projectLoadingMore} onClick={() => void loadMoreProjectReceipts()}>{projectLoadingMore ? "Завантаження…" : "Завантажити ще чеки"}</button>}
           </div>}
@@ -896,15 +1147,29 @@ function App() {
         <div className="project-workspace">
           <article className="panel project-panel">
             <div className="panel-heading"><div><p className="eyebrow">Черга призначення</p><h3>Непризначені чеки й повідомлення</h3></div><span className="state-tag">{unassigned.length + unassignedMessages.length} записів</span></div>
-            <p className="helper">ШІ автоматично додає чіткі витрати до проєкту. Повідомлення з неоднозначною сумою чи об’єктом залишаються тут із підказками для перевірки. Видалення проєкту назавжди стирає його чеки та локальні файли зображень.</p>
+            <p className="helper">Підпис, прикріплений до фото чи альбому в Telegram, має пріоритет для визначення проєкту. Текст на самому чеку не використовується для автоматичного призначення; інші повідомлення поруч показані лише як контекст. Окрема черга нижче — це текстові повідомлення без фото. Видалення проєкту назавжди стирає його чеки та локальні файли зображень.</p>
             <label className="search-field">Пошук непризначених записів<input type="search" value={unassignedSearch} onChange={(event) => setUnassignedSearch(event.target.value)} placeholder="Текст, проєкт або номер повідомлення" /></label>
             {unassigned.length === 0 && unassignedMessages.length === 0 ? <div className="empty-callout">Немає непризначених фото чи текстових повідомлень.</div> : <>
             {unassigned.length > 0 && visibleUnassigned.length === 0 && <div className="empty-callout">Непризначених зображень за цим запитом немає.</div>}
-            {visibleUnassigned.length > 0 && <div className="unassigned-list">{visibleUnassigned.map((receipt) => <div className="unassigned-item" key={receipt.media_id}>
-              <div><strong>{receipt.label_candidate ?? (receipt.association_status === "needs_review" ? "Суперечливі повідомлення чату" : receipt.text ?? "Чек без проєкту")}</strong><span>Повідомлення {receipt.message_id} · {localDate(receipt.sent_at)} · {labelFor(receipt.download_state)}</span></div>
-              {receipt.association_status === "needs_review" && <span className="review-flag">Перевірити підпис</span>}
-              <div className="assign-row"><select aria-label={`Призначити зображення ${receipt.media_id}`} value={assignments[receipt.media_id] ?? ""} onChange={(event) => setAssignments((current) => ({ ...current, [receipt.media_id]: event.target.value }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><button className="button button-primary" disabled={busy || !assignments[receipt.media_id]} onClick={() => void act(async () => { await api(`/api/v1/media/${receipt.media_id}/project`, { method: "PUT", body: JSON.stringify({ project_id: Number(assignments[receipt.media_id]) }) }, csrfToken); await refreshProjectData(); await refreshProjectSummaries(); })}>Призначити</button></div>
-            </div>)}</div>}
+            {visibleUnassigned.length > 0 && <div className="unassigned-list">{visibleUnassigned.map((receipt) => {
+              const needsReview = receipt.association_status === "needs_review";
+              const sourceTitle = status?.sources.find((source) => source.chat_id === receipt.chat_id)?.title ?? `Чат ${receipt.chat_id}`;
+              return <div className="unassigned-item" key={receipt.media_id}>
+                <div className="unassigned-media-context">
+                  <strong>{receipt.label_candidate ?? (needsReview ? "Фото без визначеного підпису" : receipt.text ?? "Фото без проєкту")}</strong>
+                  <span>{sourceTitle} · Повідомлення {receipt.message_id} · {localDate(receipt.sent_at)}{receipt.sender_id ? ` · Автор ID ${receipt.sender_id}` : ""} · {labelFor(receipt.download_state)}{receipt.grouped_id ? ` · Альбом ${receipt.grouped_id}` : ""}</span>
+                  {receipt.text && <p className="unassigned-message-text">Текст у повідомленні з фото: {receipt.text}</p>}
+                  {needsReview && <div className="label-evidence">
+                    <strong>Чому потрібна перевірка</strong>
+                    {receipt.label_evidence.length === 0 ? <p>Не вдалося надійно пов’язати фото з текстом у чаті.</p> : receipt.label_evidence.map((evidence, index) => evidence.text
+                      ? <p key={`${evidence.message_id ?? "evidence"}-${index}`}><span>{evidence.kind === "album_caption" ? "Підпис до фото" : "Повідомлення поруч"}{evidence.message_id ? ` · №${evidence.message_id}` : ""}:</span> {evidence.text}</p>
+                      : <p key={`competing-${index}`}>Поруч знайдено інше фото або альбом, тому підпис не можна визначити однозначно.</p>)}
+                  </div>}
+                </div>
+                {needsReview && <span className="review-flag">Потрібно вибрати проєкт вручну</span>}
+                <div className="assign-row"><select aria-label={`Призначити зображення ${receipt.media_id}`} value={assignments[receipt.media_id] ?? ""} onChange={(event) => setAssignments((current) => ({ ...current, [receipt.media_id]: event.target.value }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><button className="button button-primary" disabled={busy || !assignments[receipt.media_id]} onClick={() => void act(async () => { await api(`/api/v1/media/${receipt.media_id}/project`, { method: "PUT", body: JSON.stringify({ project_id: Number(assignments[receipt.media_id]) }) }, csrfToken); await refreshProjectData(); await refreshProjectSummaries(); })}>Призначити</button><button className="button button-danger-quiet" disabled={busy} onClick={() => deleteUnassignedMedia(receipt.media_id, receipt.label_candidate ?? `повідомлення ${receipt.message_id}`)}>Видалити</button></div>
+              </div>;
+            })}</div>}
             {unassignedHasMore && <button className="button button-secondary load-more" disabled={busy} onClick={() => void act(loadMoreUnassigned)}>Завантажити ще непризначені чеки</button>}
             {unassignedMessages.length > 0 && <section className="unassigned-text-section"><h4>Текстові повідомлення для перевірки</h4>{visibleUnassignedMessages.length === 0 ? <div className="empty-callout">Текстових повідомлень за цим запитом немає.</div> : <div className="unassigned-list">{visibleUnassignedMessages.map((item) => {
               const suggestedProject = item.suggested_project
@@ -917,9 +1182,9 @@ function App() {
                     : item.analysis_state === "failed" ? "Не вдалося автоматично розпізнати повідомлення"
                       : item.analysis_state === "complete" ? "Потрібна ручна перевірка" : null;
               return <article className="unassigned-item unassigned-text-item" key={item.message_row_id}>
-                <div><strong>Повідомлення {item.message_id} · {localDate(item.sent_at)}</strong><p className="unassigned-message-text">{item.text}</p>{analysisLabel && <span className="review-flag">{analysisLabel}</span>}{item.suggested_amount && <p className="helper">Знайдена сума: {formatUAH(item.suggested_amount)}{item.suggested_project ? ` · Об’єкт: ${item.suggested_project}` : ""}</p>}{item.analysis_evidence && <p className="helper">Підстава: {item.analysis_evidence}</p>}</div>
+                <div><strong>Повідомлення {item.message_id} · {localDate(item.sent_at)}{item.sender_id ? ` · Автор ID ${item.sender_id}` : ""}</strong><p className="unassigned-message-text">{item.text}</p>{analysisLabel && <span className="review-flag">{analysisLabel}</span>}{item.suggested_amount && <p className="helper">Знайдена сума: {formatUAH(item.suggested_amount)}{item.suggested_project ? ` · Об’єкт: ${item.suggested_project}` : ""}</p>}{item.analysis_evidence && <p className="helper">Підстава: {item.analysis_evidence}</p>}</div>
                 <div className="text-receipt-entry"><label>Сума, грн<input type="number" min="0" step="0.01" value={draft.amount} onChange={(event) => setTextReceiptDrafts((current) => ({ ...current, [item.message_row_id]: { ...draft, amount: event.target.value } }))} placeholder="Наприклад, 3005" /></label><label>Проєкт<select value={draft.projectId} onChange={(event) => setTextReceiptDrafts((current) => ({ ...current, [item.message_row_id]: { ...draft, projectId: event.target.value } }))}><option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label></div>
-                <div className="action-row"><button className="button button-primary" disabled={busy || !draft.amount || !draft.projectId} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/text-receipt`, { method: "POST", body: JSON.stringify({ project_id: Number(draft.projectId), payable_total: draft.amount }) }, csrfToken); setTextReceiptDrafts((current) => { const next = { ...current }; delete next[item.message_row_id]; return next; }); await refreshProjectData(); await refreshProjectSummaries(); setMessage("Текстове повідомлення додано до проєкту як чек."); })}>Додати як чек</button><button className="button button-secondary" disabled={busy} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/ignore`, { method: "POST", body: "{}" }, csrfToken); await refreshProjectData(); setMessage("Повідомлення позначено як не витрата."); })}>Не витрата</button><button className="button button-danger-quiet" disabled={busy} onClick={() => { if (!window.confirm(`Видалити повідомлення ${item.message_id} з робочого простору? Це також видалить його текст із локальної бази.`)) return; void act(async () => { await api(`/api/v1/messages/${item.message_row_id}`, { method: "DELETE" }, csrfToken); await refreshProjectData(); setMessage("Повідомлення видалено."); }); }}>Видалити</button></div>
+                <div className="action-row"><button className="button button-primary" disabled={busy || !draft.amount || !draft.projectId} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/text-receipt`, { method: "POST", body: JSON.stringify({ project_id: Number(draft.projectId), payable_total: draft.amount }) }, csrfToken); setTextReceiptDrafts((current) => { const next = { ...current }; delete next[item.message_row_id]; return next; }); await refreshProjectData(); await refreshProjectSummaries(); setMessage("Текстове повідомлення додано до проєкту як чек."); })}>Додати як чек</button><button className="button button-secondary" disabled={busy} onClick={() => void act(async () => { await api(`/api/v1/messages/${item.message_row_id}/ignore`, { method: "POST", body: "{}" }, csrfToken); await refreshProjectData(); setMessage("Повідомлення позначено як не витрата."); })}>Не витрата</button><button className="button button-danger-quiet" disabled={busy} onClick={() => void deleteUnassignedTextMessage(item)}>Видалити</button></div>
               </article>;
             })}</div>}{unassignedMessagesHasMore && <button className="button button-secondary load-more" disabled={busy} onClick={() => void act(loadMoreUnassignedMessages)}>Завантажити ще повідомлення</button>}</section>}
             </>}
@@ -942,38 +1207,21 @@ function App() {
         <div className="album-section-heading"><div><p className="eyebrow">Перевірка людиною</p><h2>Перевірка чеків</h2><p>Перегляньте оригінал і повідомлення Telegram. Виправлені дані зберігаються окремо від результату моделі.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(async () => { await refreshReviewQueue(); await refreshProjectSummaries(); })}>{busy ? "Оновлення…" : "Оновити чергу"}</button></div>
         <div className="review-workspace">
           <aside className="review-queue panel"><div className="panel-heading"><div><p className="eyebrow">Черга перевірки</p><h3>Потребують уваги</h3></div><span className="state-tag">{actionableReviewCount}</span></div>
-            <div className="queue-filters"><label>Пошук чеків<input type="search" value={reviewSearch} onChange={(event) => setReviewSearch(event.target.value)} placeholder="Текст, повідомлення або сума" /></label><label>Статус<select value={reviewStatusFilter} onChange={(event) => setReviewStatusFilter(event.target.value)}><option value="actionable">Потребують уваги</option><option value="all">Усі статуси</option>{["processing", "pending", "extracted", "confirmed", "rejected", "possible_duplicate", "duplicate"].map((item) => <option key={item} value={item}>{item === "pending" ? "Потребує перевірки" : item === "extracted" ? "Розпізнано" : labelFor(item)}</option>)}</select></label></div>
+            <div className="queue-filters"><label>Пошук чеків<input type="search" value={reviewSearch} onChange={(event) => setReviewSearch(event.target.value)} placeholder="Текст, повідомлення або сума" /></label><label>Статус<select value={reviewStatusFilter} onChange={(event) => setReviewStatusFilter(event.target.value)}><option value="all">Усі статуси</option><option value="actionable">Потребують уваги</option>{["processing", "pending", "extracted", "confirmed", "rejected", "possible_duplicate", "duplicate"].map((item) => <option key={item} value={item}>{item === "pending" ? "Потребує перевірки" : item === "extracted" ? "Розпізнано" : labelFor(item)}</option>)}</select></label></div>
+            <form className="queue-date-filters" onSubmit={applyReviewFilters}>
+              <label>Дата повідомлення від<input type="date" lang="uk-UA" value={reviewDateFrom} onChange={(event) => setReviewDateFrom(event.target.value)} /></label>
+              <label>До<input type="date" lang="uk-UA" value={reviewDateTo} onChange={(event) => setReviewDateTo(event.target.value)} /></label>
+              <label>Проєкт<select value={reviewProjectId} onChange={(event) => setReviewProjectId(event.target.value)}><option value="">Усі проєкти</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}{project.is_archived ? " · архівний" : ""}</option>)}</select></label>
+              <div className="action-row"><button className="button button-primary" disabled={busy}>Застосувати</button><button className="button button-secondary" type="button" disabled={busy} onClick={clearReviewFilters}>Очистити</button></div>
+            </form>
             {reviewQueue.length === 0 ? <div className="empty-callout">Немає чеків для перевірки.</div> : visibleReviewQueue.length === 0 ? <div className="empty-callout">За цими фільтрами чеків немає.</div> : <div className="review-queue-list">{visibleReviewQueue.map((item) => <button className={`review-queue-item ${reviewDetail?.media_id === item.media_id ? "selected" : ""}`} key={item.media_id} onClick={() => void openReview(item.media_id)}>
               <span className="review-queue-title">{item.amount_missing ? (item.extraction_status === "extracted" ? "Суму не вказано" : labelFor(item.extraction_status)) : `${item.currency ?? ""} ${item.payable_total ?? ""}`}</span>
               <span>{item.chat_label ?? item.source_text ?? `Повідомлення ${item.message_id}`}</span>
-              <small>Повідомлення {item.message_id} · {reviewStateLabel(item.status, item.extraction_status, item.payable_total, item.currency)} · {localDate(item.sent_at)}</small>
+              <small>Повідомлення {item.message_id} · {reviewStateLabel(item.status, item.extraction_status, item.payable_total, item.currency)} · {localDate(item.sent_at)}{item.sender_id ? ` · Автор ID ${item.sender_id}` : ""}</small>
             </button>)}</div>}
             {reviewHasMore && <button className="button button-secondary load-more" disabled={busy} onClick={() => void act(loadMoreReviewQueue)}>Завантажити ще чеки</button>}
           </aside>
-          {!reviewDetail || !reviewDraft ? <article className="panel review-empty"><div className="empty-callout">Оберіть зображення, щоб переглянути чек, розпізнані дані та повідомлення-джерело.</div></article> : <article className="panel review-detail">
-            <div className="panel-heading"><div><p className="eyebrow">Чек №{reviewDetail.media_id}</p><h3>{reviewStateLabel(reviewDetail.review.status, reviewDetail.extraction_status, reviewDetail.review.payable_total, reviewDetail.review.currency, reviewDetail.review.confirmation_source)}</h3></div><span className={`state-tag ${reviewDetail.review.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(reviewDetail.review.status, reviewDetail.extraction_status, reviewDetail.review.payable_total, reviewDetail.review.currency, reviewDetail.review.confirmation_source)}</span></div>
-            {reviewDetail.download_state === "downloaded" && <img className="receipt-image" src={reviewDetail.image_url} alt={`Оригінал чека з повідомлення Telegram ${reviewDetail.message_id}`} />}
-            {reviewDetail.exact_duplicate_of_media_id !== null && <div className="model-candidate">Точний дублікат зображення чека №{reviewDetail.exact_duplicate_of_media_id}. Зображення збережено, повторне розпізнавання не виконувалося. <button className="button button-secondary" onClick={() => void openReview(reviewDetail.exact_duplicate_of_media_id!)}>Відкрити оригінальний чек</button></div>}
-            <div className="source-context"><strong>{reviewDetail.chat_title ?? `Чат Telegram ${reviewDetail.chat_id}`}</strong><span>Повідомлення {reviewDetail.message_id} · {localDate(reviewDetail.sent_at)}</span><span>Файл: {reviewDetail.mime_type ?? "тип не визначено"} · {labelFor(reviewDetail.download_state)}</span>{reviewDetail.grouped_id && <span>Альбом {reviewDetail.grouped_id}</span>}{reviewDetail.source_text && <p>{reviewDetail.source_text}</p>}{reviewDetail.chat_label && <p>Підпис чату: {reviewDetail.chat_label} · {labelFor(reviewDetail.label_source)}</p>}{reviewDetail.label_evidence.map((item, index) => item.text && <small key={`${item.message_id}-${index}`}>Повідомлення-джерело {item.message_id}: {item.text}</small>)}</div>
-            <div className="review-status-line"><span>Розпізнавання: {labelFor(reviewDetail.extraction_status)}</span>{reviewDetail.last_error_code && <span className="poll-error">Проблема: {errorMessages[reviewDetail.last_error_code] ?? "Помилка обробки"}</span>}</div>
-            {reviewDetail.extraction.payable_total && !reviewDetail.review.currency && <p className="model-candidate">Суму розпізнано, але валюту не визначено. Для підсумків за проєктом потрібна валюта.</p>}
-            {reviewDetail.extraction.model && <div className="extraction-provenance">Модель {reviewDetail.extraction.model} · версія запиту {reviewDetail.extraction.prompt_version} · SHA-256 зображення: {reviewDetail.image_sha256}</div>}
-            {(reviewDetail.extraction.evidence_text || reviewDetail.extraction.printed_project_label) && <div className="model-output">{reviewDetail.extraction.evidence_text && <p>Дані з чека: {reviewDetail.extraction.evidence_text}</p>}{reviewDetail.extraction.printed_project_label && <p>Підпис проєкту на чеку: {reviewDetail.extraction.printed_project_label}</p>}</div>}
-            <form className="review-form" onSubmit={(event) => { event.preventDefault(); saveReview(); }}>
-              <label>Сума до сплати<input type="number" min="0" step="0.0001" value={reviewDraft.payable_total} onChange={(event) => setReviewDraft({ ...reviewDraft, payable_total: event.target.value })} placeholder="Суму не вказано" /></label>
-              <label>Валюта<input value={reviewDraft.currency} onChange={(event) => setReviewDraft({ ...reviewDraft, currency: event.target.value.toUpperCase() })} maxLength={3} placeholder="UAH" /></label>
-              <label>Дата чека<input type="date" value={reviewDraft.receipt_date} onChange={(event) => setReviewDraft({ ...reviewDraft, receipt_date: event.target.value })} /></label>
-              <label>Тип документа<select value={reviewDraft.document_type} onChange={(event) => setReviewDraft({ ...reviewDraft, document_type: event.target.value })}>{["receipt", "invoice", "order_confirmation", "other", "unknown"].map((value) => <option key={value} value={value}>{labelFor(value)}</option>)}</select></label>
-              <label>Статус оплати<select value={reviewDraft.payment_mark} onChange={(event) => setReviewDraft({ ...reviewDraft, payment_mark: event.target.value })}>{["paid", "unpaid", "partial", "unknown"].map((value) => <option key={value} value={value}>{labelFor(value)}</option>)}</select></label>
-              <label>Проєкт<select value={reviewDraft.project_id} onChange={(event) => setReviewDraft({ ...reviewDraft, project_id: event.target.value })}><option value="">Проєкт не вибрано</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-              {reviewDetail.extraction.amount_candidate && <p className="model-candidate">Модель пропонує суму: {reviewDetail.extraction.amount_candidate} · тип суми {labelFor(reviewDetail.extraction.amount_role)} · впевненість {labelFor(reviewDetail.extraction.amount_confidence)}</p>}
-              {reviewDetail.extraction.uncertainty_reason && <p className="model-candidate">Примітка моделі: {reviewDetail.extraction.uncertainty_reason}</p>}
-              <div className="action-row review-actions"><button className="button button-secondary" type="submit" disabled={busy}>Зберегти виправлення</button><button className="button button-primary" type="button" onClick={confirmReview} disabled={busy}>Підтвердити чек</button><button className="button button-danger-quiet" type="button" onClick={() => receiptDecision("reject")} disabled={busy}>Відхилити</button><button className="button button-secondary" type="button" disabled={busy || !reviewDraft.project_id || reviewDraft.project_id === String(reviewDetail.review.project_id)} onClick={() => void act(async () => { const result = await api<ReviewDetail>(`/api/v1/receipts/${reviewDetail.media_id}`, { method: "PATCH", body: JSON.stringify({ project_id: Number(reviewDraft.project_id) }) }, csrfToken); applyReviewResponse(result); await Promise.all([refreshReviewQueue(), refreshProjectSummaries()]); setMessage("Чек перенесено до вибраного проєкту."); })}>Перенести до проєкту</button><button className="button button-secondary" type="button" onClick={() => receiptDecision("possible-duplicate")} disabled={busy}>Позначити як можливий дублікат</button></div>
-            </form>
-            {reviewDetail.possible_duplicate_matches.length > 0 && <div className="duplicate-resolution"><h4>Можливі дублікати</h4>{reviewDetail.possible_duplicate_matches.map((match) => <div className="model-candidate" key={match.match_id}><label><input type="radio" name="duplicate-target" value={match.media_id} checked={duplicateTargetId === String(match.media_id)} onChange={() => setDuplicateTargetId(String(match.media_id))} /> Чек №{match.media_id} · повідомлення {match.message_id} · {match.currency ?? ""} {match.payable_total ?? "суму не визначено"} · збіг {Math.round(match.similarity_score * 100)}%</label><small>Підстава: {match.reasons.join(", ")}</small></div>)}<div className="action-row"><button className="button button-danger-quiet" onClick={() => resolveDuplicate(true)} disabled={busy || !duplicateTargetId}>Підтвердити дублікат</button><button className="button button-secondary" onClick={() => resolveDuplicate(false)} disabled={busy || !duplicateTargetId}>Не є дублікатом</button></div></div>}
-            {reviewDetail.review.status === "possible_duplicate" && reviewDetail.possible_duplicate_matches.length === 0 && <div className="duplicate-resolution"><p>Цей чек вручну позначено як можливий дублікат.</p><label>Дублікат чека<select value={duplicateTargetId} onChange={(event) => setDuplicateTargetId(event.target.value)}><option value="">Оберіть інше зображення</option>{reviewQueue.filter((item) => item.media_id !== reviewDetail.media_id).map((item) => <option key={item.media_id} value={item.media_id}>Зображення {item.media_id} · повідомлення {item.message_id}</option>)}</select></label><div className="action-row"><button className="button button-danger-quiet" onClick={() => resolveDuplicate(true)} disabled={busy || !duplicateTargetId}>Підтвердити дублікат</button><button className="button button-secondary" onClick={() => resolveDuplicate(false)} disabled={busy}>Зняти позначку</button></div></div>}
-            <div className="review-history"><h4>Історія виправлень і рішень</h4>{reviewDetail.history.length === 0 ? <p>Змін від користувача ще немає.</p> : reviewDetail.history.map((event) => <details key={event.id}><summary>{labelFor(event.action)} · {event.reviewer_email === "automatic@receipt-inbox.local" ? "Автоматичне розпізнавання" : event.reviewer_email} · {localDate(event.created_at)}</summary><pre>{JSON.stringify({ До: localizedHistory(event.before), Після: localizedHistory(event.after) }, null, 2)}</pre></details>)}</div>
-          </article>}
+          {reviewDetailPanel}
         </div>
       </section>}
       {view === "inbox" && <section className="extraction-section">
@@ -984,6 +1232,25 @@ function App() {
         </article>)}</div>}
       </section>}
       </div>
+      {view === "projects" && projectReviewModal && <div className="receipt-modal-backdrop" role="presentation" onClick={() => setProjectReviewModal(false)}>
+        <section className="receipt-modal" role="dialog" aria-modal="true" aria-label="Перевірка чека" onClick={(event) => event.stopPropagation()}>
+          <div className="receipt-modal-heading"><h2>{reviewDetail ? `Перевірка чека №${reviewDetail.media_id}` : "Завантаження чека…"}</h2><button className="button button-secondary" onClick={() => setProjectReviewModal(false)}>Закрити</button></div>
+          {error && <div className="notice notice-error" role="alert">{error}</div>}
+          {reviewDetailPanel}
+        </section>
+      </div>}
+      {confirmation && <div className="confirmation-backdrop" role="presentation" onClick={() => settleConfirmation(false)}>
+        <section className="confirmation-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirmation-title" aria-describedby="confirmation-message" onClick={(event) => event.stopPropagation()}>
+          <div className={`confirmation-icon ${confirmation.tone === "danger" ? "danger" : ""}`} aria-hidden="true">{confirmation.tone === "danger" ? "!" : "?"}</div>
+          <p className="eyebrow">Підтвердження дії</p>
+          <h2 id="confirmation-title">{confirmation.title}</h2>
+          <p id="confirmation-message">{confirmation.message}</p>
+          <div className="confirmation-actions">
+            <button ref={confirmationCancelButton} className="button button-secondary" type="button" onClick={() => settleConfirmation(false)}>Скасувати</button>
+            <button className={`button ${confirmation.tone === "danger" ? "button-danger" : "button-primary"} confirmation-dialog-confirm`} type="button" onClick={() => settleConfirmation(true)}>{confirmation.confirmLabel ?? "Підтвердити"}</button>
+          </div>
+        </section>
+      </div>}
       <footer className="page-foot">Дані Telegram і ключі сеансу не показуються після збереження.</footer>
     </main>
   );
