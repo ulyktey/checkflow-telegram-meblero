@@ -98,7 +98,6 @@ async def project_receipts(
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
     date_basis: str = Query(default="message"),
-    debug: bool = Query(default=False),
 ) -> Any:
     if date_from and date_to and date_from > date_to:
         return JSONResponse(status_code=422, content={"code": "invalid_date_range", "message": "Start date must be on or before end date."})
@@ -114,12 +113,9 @@ async def project_receipts(
                                "next_offset": offset + limit if has_more else None}}
     except ProjectStoreError as exc:
         return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": "Project was not found."})
-    except Exception as exc:
+    except Exception:
         logger.exception("Could not load project receipts for project %s", project_id)
-        content = {"code": "storage_unavailable", "message": "Could not load project receipts."}
-        if debug:
-            content["diagnostic"] = f"{type(exc).__name__}: {exc}"
-        return JSONResponse(status_code=503, content=content)
+        return JSONResponse(status_code=503, content={"code": "storage_unavailable", "message": "Could not load project receipts."})
 
 
 @router.post("/projects", status_code=201)

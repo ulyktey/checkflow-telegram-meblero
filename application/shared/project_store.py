@@ -190,7 +190,8 @@ def list_project_receipts(
                        LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
                        LEFT JOIN LATERAL (
                            SELECT candidate.receipt_date, candidate.payable_total, candidate.currency,
-                                  candidate.payment_mark, candidate.model AS extraction_model
+                                  candidate.payment_mark, candidate.model AS extraction_model,
+                                  candidate.receipt_breakdown
                            FROM receipt_extractions candidate
                            WHERE candidate.media_file_id = media.id ORDER BY candidate.created_at DESC LIMIT 1
                        ) extraction ON true
