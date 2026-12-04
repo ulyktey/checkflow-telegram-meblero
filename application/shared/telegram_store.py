@@ -270,11 +270,12 @@ def list_sources() -> list[dict]:
 def update_source_polling(source_id: int, enabled: bool, interval_minutes: int) -> bool:
     with engine.begin() as connection:
         result = connection.execute(
-            text("""UPDATE telegram_sources SET polling_enabled = :enabled,
+            text("""UPDATE telegram_sources SET
                        poll_interval_minutes = :interval,
                        next_poll_at = CASE WHEN NOT :enabled THEN NULL
                          WHEN NOT polling_enabled THEN now()
                          ELSE now() + (:interval * interval '1 minute') END,
+                       polling_enabled = :enabled,
                        poll_status = CASE WHEN poll_status = 'error' THEN 'idle' ELSE poll_status END,
                        updated_at = now()
                    WHERE id = :id AND connection_id = 1

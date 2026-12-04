@@ -465,11 +465,16 @@ function App() {
   }, [projects, refreshProjectSummaries]);
 
   React.useEffect(() => {
-    if (!pollBusy) return;
+    let active = true;
     const timer = window.setInterval(() => {
-      api<IngestionStatus>("/api/v1/poll/status").then(setPollStatus).catch(() => undefined);
-    }, 3000);
-    return () => window.clearInterval(timer);
+      api<IngestionStatus>("/api/v1/poll/status")
+        .then((result) => { if (active) setPollStatus(result); })
+        .catch(() => undefined);
+    }, pollBusy ? 3000 : 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [pollBusy]);
 
   React.useEffect(() => {
