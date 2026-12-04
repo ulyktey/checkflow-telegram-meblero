@@ -32,7 +32,7 @@ from shared.project_store import (
     set_project_archived,
 )
 from shared.project_totals import get_project_summary, list_project_summaries
-from shared.text_message_store import list_ignored_text_messages, restore_ignored_text_message
+from shared.text_message_store import list_ignored_text_messages, restore_ignored_text_message, retry_text_analysis
 
 router = APIRouter(prefix="/api/v1", tags=["Projects"])
 logger = logging.getLogger("receipt_inbox.project_routes")
@@ -188,6 +188,19 @@ async def restore_text_message_route(message_row_id: int) -> Any:
         return JSONResponse(status_code=404, content={"code": "text_message_not_found", "message": "Text message was not found."})
     except Exception:
         return JSONResponse(status_code=503, content={"code": "storage_unavailable", "message": "Could not restore message."})
+
+
+@router.post("/messages/{message_row_id}/text-analysis/retry")
+async def retry_text_analysis_route(message_row_id: int) -> Any:
+    try:
+        await run_in_threadpool(retry_text_analysis, message_row_id)
+        return {"schema_version": "1", "queued": True}
+    except ValueError as exc:
+        if str(exc) == "analysis_in_progress":
+            return JSONResponse(status_code=409, content={"code": "analysis_in_progress", "message": "Message analysis is already running."})
+        return JSONResponse(status_code=404, content={"code": "text_message_not_found", "message": "Text message was not found."})
+    except Exception:
+        return JSONResponse(status_code=503, content={"code": "storage_unavailable", "message": "Could not queue message analysis."})
 
 
 @router.post("/messages/{message_row_id}/text-receipt", status_code=201)

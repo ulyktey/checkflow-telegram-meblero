@@ -157,6 +157,42 @@ def fail_text_analysis(message_id: int, code: str) -> None:
         )
 
 
+def retry_text_analysis(message_id: int) -> None:
+    """Queue an explicit reviewer-requested reanalysis of a pending plain-text message."""
+    with engine.begin() as connection:
+        message = connection.execute(
+            text(
+                """SELECT id FROM telegram_messages
+                   WHERE id = :id AND connection_id = 1 AND triage_status = 'pending'
+                     AND album_id IS NULL AND text IS NOT NULL AND btrim(text) <> ''
+                     AND NOT EXISTS (SELECT 1 FROM media_files WHERE telegram_message_id = telegram_messages.id)
+                   FOR UPDATE"""
+            ),
+            {"id": message_id},
+        ).first()
+        if not message:
+            raise ValueError("text_message_not_found")
+        analysis = connection.execute(
+            text("SELECT state, lease_expires_at FROM text_message_analyses WHERE telegram_message_row_id = :id FOR UPDATE"),
+            {"id": message_id},
+        ).mappings().first()
+        if analysis and analysis["state"] == "processing" and analysis["lease_expires_at"]:
+            if analysis["lease_expires_at"] > connection.execute(text("SELECT now()")).scalar_one():
+                raise ValueError("analysis_in_progress")
+        connection.execute(
+            text(
+                """INSERT INTO text_message_analyses
+                       (telegram_message_row_id, state, attempt_count, lease_expires_at,
+                        retry_at, error_code, updated_at)
+                   VALUES (:id, 'failed', 0, NULL, now(), NULL, now())
+                   ON CONFLICT (telegram_message_row_id) DO UPDATE SET
+                       state = 'failed', attempt_count = 0, lease_expires_at = NULL,
+                       retry_at = now(), error_code = NULL, updated_at = now()"""
+            ),
+            {"id": message_id},
+        )
+
+
 def list_ignored_text_messages(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
     with engine.connect() as connection:
         rows = connection.execute(
