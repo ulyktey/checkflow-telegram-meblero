@@ -240,7 +240,10 @@ def _labeled_total_from_evidence(evidence: str) -> str | None:
     labels = re.compile(
         r"(?:всього\s+до\s+сплати|всього\s+з\s+пдв|всього\s+на\s+суму|"
         r"до\s+сплати|к\s+оплате|итого\s+к\s+оплате|итого|total|всього|сумма\s+к\s+оплате)"
-        r"\s*[:=]?\s*(\d{1,3}(?:[ .]\d{3})*(?:[,.]\d{1,4})?|\d{1,14}(?:[,.]\d{1,4})?)",
+        # A grouped amount must contain a thousands group. Match the entire number:
+        # otherwise the first alternative can silently turn 3498.00 into 349.
+        r"\s*[:=]?\s*(\d{1,3}(?:[ .\u00a0\u202f]\d{3})+(?:[,.]\d{1,4})?|\d+(?:[,.]\d{1,4})?)"
+        r"(?!\d|[.,]\d|[ \u00a0\u202f]\d)",
         re.IGNORECASE,
     )
     values: set[str] = set()
@@ -256,7 +259,7 @@ def _labeled_total_from_evidence(evidence: str) -> str | None:
 
 
 def _normalize_labeled_amount(value: str) -> str:
-    compact = value.replace(" ", "")
+    compact = re.sub(r"[ \u00a0\u202f]", "", value)
     if "," in compact:
         return compact.replace(".", "").replace(",", ".")
     if compact.count(".") > 1:
