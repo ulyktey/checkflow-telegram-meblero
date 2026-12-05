@@ -107,16 +107,40 @@ def repair(connection, *, apply: bool = False) -> dict[str, int]:
                                  {"id": media_id}).mappings().first()
         if not row or row["schema_version"] != "receipt-v2":
             continue
-        result = repair_candidate(dict(row))
-        if result is None:
-            continue
         review = connection.execute(text("SELECT * FROM receipt_reviews WHERE media_file_id = :id FOR UPDATE"),
                                     {"id": media_id}).mappings().first()
         human_events = bool(connection.execute(text("""SELECT 1 FROM receipt_review_events
-                WHERE media_file_id = :id AND reviewer_subject NOT LIKE 'system:%' LIMIT 1"""),
+                WHERE media_file_id = :id AND reviewer_subject NOT LIKE 'system:%'
+                  AND action <> 'reprocessing_requested' LIMIT 1"""),
                                               {"id": media_id}).first())
-        follow = review_can_follow(dict(review) if review else None, dict(row), human_events)
-        counts["extractions"] += 1
+        result = repair_candidate(dict(row))
+        extraction_changed = result is not None
+        source_row = dict(row)
+        if result is None and review:
+            # v1 repaired the extraction but incorrectly treated a retry request as
+            # a human correction. Recover its original total from the immutable audit.
+            previous_repairs = connection.execute(text("""SELECT before_state, after_state
+                    FROM receipt_review_events WHERE media_file_id = :id
+                      AND reviewer_subject = 'system:receipt-total-repair'
+                      AND after_state->>'repair' = 'full_evidence_total_v1'"""),
+                                                  {"id": media_id}).mappings().all()
+            for event in previous_repairs:
+                previous = event["before_state"].get("extraction_total")
+                corrected = event["after_state"].get("extraction_total")
+                if previous is None or corrected is None:
+                    continue
+                if Decimal(corrected) != row["payable_total"]:
+                    continue
+                historical_row = {**dict(row), "payable_total": Decimal(previous)}
+                candidate = repair_candidate(historical_row)
+                if (candidate is not None and candidate["payable_total"] == row["payable_total"]
+                        and review_can_follow(dict(review), historical_row, human_events)):
+                    result, source_row = candidate, historical_row
+                    break
+        if result is None:
+            continue
+        follow = review_can_follow(dict(review) if review else None, source_row, human_events)
+        counts["extractions"] += int(extraction_changed)
         counts["automatic_reviews"] += int(follow)
         counts["preserved_reviews"] += int(bool(review) and not follow)
         if not apply:
@@ -125,7 +149,8 @@ def repair(connection, *, apply: bool = False) -> dict[str, int]:
                   "amount_candidate": row["amount_candidate"],
                   "receipt_breakdown": row["receipt_breakdown"],
                   "review_total": str(review["payable_total"]) if review and review["payable_total"] is not None else None}
-        connection.execute(text("""UPDATE receipt_extractions SET
+        if extraction_changed:
+            connection.execute(text("""UPDATE receipt_extractions SET
                 payable_total = :total, amount_candidate = :candidate,
                 amount_role = :role, amount_confidence = :confidence,
                 receipt_breakdown = CAST(:breakdown AS JSONB), updated_at = now() WHERE id = :id"""),
@@ -141,13 +166,16 @@ def repair(connection, *, apply: bool = False) -> dict[str, int]:
                  "amount_candidate": result["amount_candidate"],
                  "receipt_breakdown": result["receipt_breakdown"],
                  "review_total": str(result["payable_total"]) if follow else before["review_total"],
-                 "repair": "full_evidence_total_v1", "automatic_review_updated": follow}
+                 "repair": "full_evidence_total_v2", "automatic_review_updated": follow}
         connection.execute(text("""INSERT INTO receipt_review_events
                 (media_file_id, reviewer_subject, reviewer_email, action, before_state, after_state)
                 VALUES (:id, 'system:receipt-total-repair', 'automatic@receipt-inbox.local',
                         'correction_saved', CAST(:before AS JSONB), CAST(:after AS JSONB))"""),
                            {"id": media_id, "before": json.dumps(before, default=str, ensure_ascii=False),
                             "after": json.dumps(after, default=str, ensure_ascii=False)})
+        print(json.dumps({"media_id": media_id, "old_review_total": before["review_total"],
+                          "new_total": str(result["payable_total"]),
+                          "automatic_review_updated": follow}))
     return counts
 
 
@@ -160,6 +188,31 @@ def main() -> None:
     with engine.begin() as connection:
         counts = repair(connection, apply=args.apply)
     print(json.dumps({"applied": args.apply, **counts}))
+    # Check every latest cached result after commit, including records not repaired.
+    from sqlalchemy import text
+
+    checked, mismatches = 0, 0
+    with engine.connect() as connection:
+        rows = connection.execute(text("""SELECT DISTINCT ON (extraction.media_file_id)
+                extraction.media_file_id, extraction.raw_output, review.payable_total AS review_total,
+                review.confirmation_source, review.status
+                FROM receipt_extractions extraction
+                LEFT JOIN receipt_reviews review ON review.media_file_id = extraction.media_file_id
+                ORDER BY extraction.media_file_id, extraction.created_at DESC, extraction.id DESC""")).mappings().all()
+        for row in rows:
+            checked += 1
+            try:
+                result = validate_model_output(row["raw_output"])
+            except ExtractionError:
+                continue
+            if (row["status"] == "confirmed" and result["payable_total"] is not None
+                    and row["review_total"] != result["payable_total"]):
+                mismatches += 1
+                print(json.dumps({"remaining_mismatch_media_id": row["media_file_id"],
+                                  "review_total": str(row["review_total"]),
+                                  "validated_total": str(result["payable_total"]),
+                                  "confirmation_source": row["confirmation_source"]}))
+    print(json.dumps({"checked_cached_receipts": checked, "remaining_review_mismatches": mismatches}))
 
 
 if __name__ == "__main__":

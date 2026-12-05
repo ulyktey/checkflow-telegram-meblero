@@ -63,6 +63,8 @@ After a healthy rollout, the deploy script runs `python -m shared.repair_receipt
 inside the worker. This idempotent repair uses cached provider output to correct totals truncated
 by the legacy three-digit evidence parser, without making OpenAI requests. Matching automatic
 reviews follow the corrected amount; human-reviewed values and decisions are preserved.
+Requests to retry recognition do not count as manual edits. Previously repaired extractions
+whose automatic reviews were left behind are reconciled using their immutable repair history.
 Each correction appends an audit event containing the previous and corrected values. All changes
 commit in one transaction. Run the same command without `--apply` for a read-only preview.
 

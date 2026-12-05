@@ -27,6 +27,13 @@ class CachedRepairTests(unittest.TestCase):
         row["payable_total"] = repair_candidate(row)["payable_total"]
         self.assertIsNone(repair_candidate(row))
 
+    def test_supplier_invoice_with_total_in_words(self):
+        evidence = ("Видаткова накладна № 86589 від 20 листопада 2026 р.; "
+                    "Всього з ПДВ: 2405,92; Всього на суму: "
+                    "Дві тисячі чотириста п'ять гривень 92 копійки")
+        row = cached_row(amount="2405.92", evidence=evidence, old="240")
+        self.assertEqual(repair_candidate(row)["payable_total"], Decimal("2405.92"))
+
     def test_only_exact_legacy_damage_is_repaired(self):
         self.assertIsNone(repair_candidate(cached_row(old="348")))
         self.assertIsNone(repair_candidate(cached_row(evidence="ГОТІВКА 3498.00 грн")))

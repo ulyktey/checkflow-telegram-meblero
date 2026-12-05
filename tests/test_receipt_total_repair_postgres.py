@@ -33,7 +33,7 @@ class RepairDatabaseTests(unittest.TestCase):
                         updated_at timestamptz DEFAULT now());
                     CREATE TEMP TABLE receipt_review_events (
                         media_file_id bigint, reviewer_subject text, reviewer_email text,
-                        action text CHECK (action IN ('correction_saved', 'confirmed')),
+                        action text CHECK (action IN ('correction_saved', 'confirmed', 'reprocessing_requested')),
                         before_state jsonb, after_state jsonb);
                 """))
                 for media_id in (1, 2, 3):
@@ -62,6 +62,19 @@ class RepairDatabaseTests(unittest.TestCase):
                 event = connection.execute(text("SELECT before_state, after_state FROM receipt_review_events WHERE media_file_id=1")).first()
                 self.assertEqual(Decimal(event[0]["review_total"]), Decimal(349))
                 self.assertEqual(Decimal(event[1]["review_total"]), Decimal(3498))
+                self.assertEqual(repair(connection, apply=True), {key: 0 for key in expected})
+                # Reproduce v1: extraction fixed, automatic review left behind because
+                # a human requested a retry (without editing any receipt fields).
+                connection.execute(text("UPDATE receipt_reviews SET payable_total=349 WHERE media_file_id=1"))
+                connection.execute(text("""UPDATE receipt_review_events SET after_state =
+                    jsonb_set(after_state, '{repair}', '"full_evidence_total_v1"')
+                    WHERE media_file_id=1"""))
+                connection.execute(text("""INSERT INTO receipt_review_events VALUES
+                    (1, 'user:123', 'test@example.com', 'reprocessing_requested', '{}', '{}')"""))
+                residual = {"extractions": 0, "automatic_reviews": 1, "preserved_reviews": 0}
+                self.assertEqual(repair(connection), residual)
+                self.assertEqual(repair(connection, apply=True), residual)
+                self.assertEqual(connection.execute(text("SELECT payable_total FROM receipt_reviews WHERE media_file_id=1")).scalar(), Decimal(3498))
                 self.assertEqual(repair(connection, apply=True), {key: 0 for key in expected})
             finally:
                 transaction.rollback()
