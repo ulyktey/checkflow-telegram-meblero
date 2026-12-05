@@ -168,3 +168,6 @@ rm -f .compose.yaml.previous
 printf '%s\n' "$new_tag" > .deployed-image-tag.tmp
 mv .deployed-image-tag.tmp .deployed-image-tag
 echo "Deployment $new_tag is healthy"
+
+# Idempotent repair from cached provider responses; never calls the AI provider.
+IMAGE_TAG="$new_tag" docker compose exec -T worker python -m shared.repair_receipt_totals --apply

@@ -59,6 +59,13 @@ For a manual local startup, apply the numbered SQL files from `migrations/` to t
 
 ## Health checks
 
+After a healthy rollout, the deploy script runs `python -m shared.repair_receipt_totals --apply`
+inside the worker. This idempotent repair uses cached provider output to correct totals truncated
+by the legacy three-digit evidence parser, without making OpenAI requests. Matching automatic
+reviews follow the corrected amount; human-reviewed values and decisions are preserved.
+Each correction appends an audit event containing the previous and corrected values. All changes
+commit in one transaction. Run the same command without `--apply` for a read-only preview.
+
 Run `docker compose ps` and confirm the UI, app, worker, and database show `healthy`. The API readiness route checks PostgreSQL; Nginx checks its local UI listener; the worker heartbeat detects a stopped or stalled main loop. Docker restarts exited containers according to the restart policy. Review logs with `docker compose logs -f db app worker ui`.
 
 ## Coordinated backup
