@@ -238,7 +238,7 @@ function App() {
   const [projectSummaries, setProjectSummaries] = React.useState<ProjectSummary[]>([]);
   const [projectPage, setProjectPage] = React.useState(1);
   const [projectPageSize, setProjectPageSize] = React.useState(10);
-  const [projectSortOrder, setProjectSortOrder] = React.useState<"newest" | "oldest">("newest");
+  const [projectSortOrder, setProjectSortOrder] = React.useState<"newest" | "oldest" | "problems">("newest");
   const [exportProjectIds, setExportProjectIds] = React.useState<number[]>([]);
   const [unassigned, setUnassigned] = React.useState<UnassignedMedia[]>([]);
   const [unassignedHasMore, setUnassignedHasMore] = React.useState(false);
@@ -961,9 +961,11 @@ function App() {
     return matchesStatus && searchable.includes(reviewSearch.toLocaleLowerCase());
   });
   const actionableReviewCount = reviewQueue.filter((receipt) => ["pending", "possible_duplicate"].includes(receipt.status)).length;
-  const sortedProjectSummaries = [...projectSummaries].sort((left, right) => {
+  const [projectProblemsOnly, setProjectProblemsOnly] = React.useState(false);
+  const sortedProjectSummaries = projectSummaries.filter((summary) => !projectProblemsOnly || summary.amount_check_count > 0).sort((left, right) => {
+    if (projectSortOrder === "problems" && (left.amount_check_count > 0) !== (right.amount_check_count > 0)) return left.amount_check_count > 0 ? -1 : 1;
     const order = (left.created_at ?? "").localeCompare(right.created_at ?? "") || left.project_id - right.project_id;
-    return projectSortOrder === "newest" ? -order : order;
+    return projectSortOrder === "oldest" ? order : -order;
   });
   const projectPageCount = Math.max(1, Math.ceil(sortedProjectSummaries.length / projectPageSize));
   const visibleProjectSummaries = sortedProjectSummaries.slice((projectPage - 1) * projectPageSize, projectPage * projectPageSize);
@@ -1135,13 +1137,13 @@ function App() {
       </form>}
       <section className="project-totals-section">
         <div className="album-section-heading"><div><p className="eyebrow">Підсумок</p><h2>Витрати за проєктами</h2><p>У підсумок входять чеки з розпізнаною сумою. Валюта — гривня.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(refreshProjectSummaries)}>{busy ? "Оновлення…" : "Оновити"}</button></div>
-        <div className="project-list-controls"><label>Сортувати за датою створення<select value={projectSortOrder} onChange={(event) => setProjectSortOrder(event.target.value as "newest" | "oldest")}><option value="newest">Спочатку нові</option><option value="oldest">Спочатку старі</option></select></label><label>Проєктів на сторінці<select value={projectPageSize} onChange={(event) => { setProjectPageSize(Number(event.target.value)); setProjectPage(1); }}>{[10, 15, 20].map((size) => <option key={size} value={size}>{size}</option>)}</select></label></div>
-        {projectSummaries.length === 0 ? <div className="empty-callout">Ще немає проєктів із чеками чи надходженнями.</div> : <div className="project-summary-grid">{visibleProjectSummaries.map((summary) => {
+        <div className="project-list-controls"><label>Сортування<select value={projectSortOrder} onChange={(event) => { setProjectSortOrder(event.target.value as "newest" | "oldest" | "problems"); setProjectPage(1); }}><option value="newest">Спочатку нові</option><option value="oldest">Спочатку старі</option><option value="problems">Спочатку потребують перевірки</option></select></label><label>Статус чеків<select value={projectProblemsOnly ? "problems" : "all"} onChange={(event) => { setProjectProblemsOnly(event.target.value === "problems"); setProjectPage(1); }}><option value="all">Усі проєкти</option><option value="problems">Потребують перевірки суми</option></select></label><label>Проєктів на сторінці<select value={projectPageSize} onChange={(event) => { setProjectPageSize(Number(event.target.value)); setProjectPage(1); }}>{[10, 15, 20].map((size) => <option key={size} value={size}>{size}</option>)}</select></label></div>
+        {projectSummaries.length === 0 ? <div className="empty-callout">Ще немає проєктів із чеками чи надходженнями.</div> : sortedProjectSummaries.length === 0 ? <div className="empty-callout">Немає проєктів із чеками, що потребують перевірки суми.</div> : <div className="project-summary-grid">{visibleProjectSummaries.map((summary) => {
           const receiptsCount = Object.values(summary.counts).reduce((total, count) => total + count, 0);
           const totalUAH = summary.totals_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.confirmed_paid) + Number(item.payment_unverified), 0);
           const receivedUAH = summary.received_from_client_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.total), 0);
           const paymentCount = summary.received_from_client_by_currency.reduce((total, item) => total + item.payment_count, 0);
-          return <article className="project-summary-card" key={summary.project_id}>
+          return <article className={`project-summary-card${selectedProjectId === summary.project_id ? " is-expanded" : ""}`} key={summary.project_id}>
           <div className="project-summary-title"><h3>{summary.project_name}</h3><small>Створено: {summary.created_at ? localDate(summary.created_at) : "дата невідома"}</small></div>
           <button className="project-summary-open" type="button" aria-expanded={selectedProjectId === summary.project_id} onClick={() => void openProject(summary.project_id)}><strong>{quantity(receiptsCount, "чек", "чеки", "чеків")}</strong>{paymentCount > 0 && <strong>{paymentCount} {quantity(paymentCount, "надходження", "надходження", "надходжень")}</strong>}<span>Витрати: {formatUAH(totalUAH)}</span>{receivedUAH > 0 && <span>Отримано від клієнта: {formatUAH(receivedUAH)}</span>}<small>{selectedProjectId === summary.project_id ? "Згорнути записи ↑" : "Переглянути записи ↓"}</small></button>
           {summary.amount_check_count > 0 && <div className="project-review-warning" role="status"><span>⚠ {quantity(summary.amount_check_count, "чек потребує перевірки суми", "чеки потребують перевірки суми", "чеків потребують перевірки суми")}</span><button type="button" onClick={() => { if (selectedProjectId !== summary.project_id) void openProject(summary.project_id); }}>Переглянути</button></div>}
