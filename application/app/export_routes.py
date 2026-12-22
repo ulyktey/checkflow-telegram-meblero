@@ -15,9 +15,11 @@ router = APIRouter(prefix="/api/v1/exports", tags=["Exports"])
 @router.get("/projects.xlsx")
 async def projects_xlsx_export(
     project_ids: list[int] = Query(alias="project_id", min_length=1, max_length=100),
+    date_from: date | None = None,
+    date_to: date | None = None,
 ):
     try:
-        contents = await run_in_threadpool(export_projects_xlsx, project_ids)
+        contents = await run_in_threadpool(export_projects_xlsx, project_ids, date_from, date_to)
         return StreamingResponse(
             iter([contents]),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -28,7 +30,7 @@ async def projects_xlsx_export(
         code = str(exc)
         status_code = 404 if code == "project_not_found" else 422
         return JSONResponse(status_code=status_code, content={"code": code,
-                              "message": "Проєкт не знайдено." if status_code == 404 else "Оберіть проєкти для експорту."})
+                              "message": "Проєкт не знайдено." if status_code == 404 else "Некоректний період." if code == "invalid_date_range" else "Оберіть проєкти для експорту."})
     except Exception:
         return JSONResponse(status_code=503, content={"code": "storage_unavailable", "message": "Не вдалося підготувати Excel-експорт."})
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from io import BytesIO
 from typing import Any
 
@@ -14,7 +14,9 @@ from sqlalchemy import text
 from shared.audit import engine
 
 
-def export_projects_xlsx(project_ids: list[int]) -> bytes:
+def export_projects_xlsx(project_ids: list[int], date_from: date | None = None, date_to: date | None = None) -> bytes:
+    if date_from and date_to and date_from > date_to:
+        raise ValueError("invalid_date_range")
     selected = sorted(set(project_ids))
     if not selected:
         raise ValueError("project_selection_required")
@@ -66,8 +68,10 @@ def export_projects_xlsx(project_ids: list[int]) -> bytes:
                      JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
                      WHERE receipt.project_id = ANY(:ids) AND receipt.status = 'confirmed'
                  ) parsed
+                 WHERE (CAST(:date_from AS DATE) IS NULL OR receipt_date >= CAST(:date_from AS DATE))
+                   AND (CAST(:date_to AS DATE) IS NULL OR receipt_date <= CAST(:date_to AS DATE))
                  ORDER BY project_name, receipt_date, sent_at, receipt_id"""),
-            {"ids": selected},
+            {"ids": selected, "date_from": date_from, "date_to": date_to},
         ).mappings().all()
 
     by_project: dict[int, list[Any]] = {int(project["id"]): [] for project in projects}
@@ -90,7 +94,8 @@ def export_projects_xlsx(project_ids: list[int]) -> bytes:
     summary["A1"] = "Витрати за проєктами"
     summary["A1"].font = title_font
     summary.merge_cells("A2:D2")
-    summary["A2"] = f"Експортовано: {datetime.now().astimezone().strftime('%d.%m.%Y %H:%M')} · Валюта: гривня"
+    period = f"{date_from.strftime('%d.%m.%Y') if date_from else 'без початкової дати'} — {date_to.strftime('%d.%m.%Y') if date_to else 'без кінцевої дати'}" if date_from or date_to else "весь час"
+    summary["A2"] = f"Період: {period} · Експортовано: {datetime.now().astimezone().strftime('%d.%m.%Y %H:%M')} · Валюта: гривня"
     summary["A2"].font = subtitle_font
     headers = ["Проєкт", "Створено", "Кількість чеків", "Загальна сума, грн"]
     for column, value in enumerate(headers, 1):

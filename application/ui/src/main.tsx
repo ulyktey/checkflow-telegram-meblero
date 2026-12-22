@@ -244,6 +244,9 @@ function App() {
   const [reportTo, setReportTo] = React.useState("");
   const [reportMonth, setReportMonth] = React.useState("");
   const [reportResult, setReportResult] = React.useState<{ rows: ProjectSummary[]; from: string; to: string } | null>(null);
+  const [exportFrom, setExportFrom] = React.useState("");
+  const [exportTo, setExportTo] = React.useState("");
+  const [exportMonth, setExportMonth] = React.useState("");
   const [exportProjectIds, setExportProjectIds] = React.useState<number[]>([]);
   const [unassigned, setUnassigned] = React.useState<UnassignedMedia[]>([]);
   const [unassignedHasMore, setUnassignedHasMore] = React.useState(false);
@@ -981,9 +984,12 @@ function App() {
 
   function downloadProjectExcel() {
     if (exportProjectIds.length === 0) return;
+    if (exportFrom && exportTo && exportFrom > exportTo) { setError(errorMessages.invalid_date_range); return; }
     void act(async () => {
       const query = new URLSearchParams();
       exportProjectIds.forEach((id) => query.append("project_id", String(id)));
+      if (exportFrom) query.set("date_from", exportFrom);
+      if (exportTo) query.set("date_to", exportTo);
       const response = await fetch(`/api/v1/exports/projects.xlsx?${query}`, { credentials: "same-origin", cache: "no-store" });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
@@ -1279,6 +1285,8 @@ function App() {
       {view === "export" && <section className="export-section panel">
         <div className="panel-heading"><div><p className="eyebrow">Формат Excel</p><h3>Проєкти для експорту</h3></div><span className="state-tag">{exportProjectIds.length} з {projects.length} вибрано</span></div>
         <p className="helper">У файл увійдуть розпізнані чеки у гривнях. Експорт містить підсумок для кожного проєкту й окремий аркуш із деталями чеків та текстом Telegram.</p>
+        <p className="helper">Період необов’язковий: залиште дати порожніми для експорту за весь час. Використовується дата чека, а за її відсутності — дата повідомлення в UTC.</p>
+        <div className="report-dates"><label>Місяць<input type="month" value={exportMonth} onChange={(event) => { const month = event.target.value; setExportMonth(month); if (month) { const [year, number] = month.split("-").map(Number); const last = new Date(Date.UTC(year, number, 0)).getUTCDate(); setExportFrom(`${month}-01`); setExportTo(`${month}-${String(last).padStart(2, "0")}`); } else { setExportFrom(""); setExportTo(""); } }} /></label><label>Від<input type="date" value={exportFrom} onChange={(event) => { setExportFrom(event.target.value); setExportMonth(""); }} /></label><label>До<input type="date" value={exportTo} onChange={(event) => { setExportTo(event.target.value); setExportMonth(""); }} /></label><button className="button button-secondary" type="button" onClick={() => { setExportFrom(""); setExportTo(""); setExportMonth(""); }}>За весь час</button></div>
         <label className="export-select-all"><input type="checkbox" checked={projects.length > 0 && exportProjectIds.length === projects.length} onChange={(event) => setExportProjectIds(event.target.checked ? projects.map((project) => project.id) : [])} /> Вибрати всі проєкти</label>
         {projects.length === 0 ? <div className="empty-callout">Спочатку створіть проєкт або призначте йому чек.</div> : <div className="export-project-list">{[...projects].sort((a, b) => a.created_at.localeCompare(b.created_at)).map((project) => <label className="export-project-option" key={project.id}><input type="checkbox" checked={exportProjectIds.includes(project.id)} onChange={(event) => setExportProjectIds((current) => event.target.checked ? [...current, project.id] : current.filter((id) => id !== project.id))} /><span><strong>{project.name}</strong><small>{project.receipt_count} чеків · створено {localDate(project.created_at)}{project.is_archived ? " · архівний" : ""}</small></span></label>)}</div>}
         <div className="action-row"><button className="button button-primary" disabled={busy || exportProjectIds.length === 0} onClick={downloadProjectExcel}>{busy ? "Готуємо Excel…" : "Завантажити Excel"}</button></div>
