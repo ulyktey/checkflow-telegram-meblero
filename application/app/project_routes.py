@@ -77,8 +77,9 @@ async def project_summaries(
     date_from: date | None = None,
     date_to: date | None = None,
     status: str = "all",
+    include_archived: bool = False,
 ) -> Any:
-    return await _call(list_project_summaries, "Could not load project totals.", "projects", date_from, date_to, status)
+    return await _call(list_project_summaries, "Could not load project totals.", "projects", date_from, date_to, status, include_archived)
 
 
 @router.get("/projects/{project_id}/summary")

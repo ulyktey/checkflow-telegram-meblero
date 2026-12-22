@@ -91,9 +91,10 @@ def list_project_summaries(
     date_from: date | None = None,
     date_to: date | None = None,
     status: str = "all",
+    include_archived: bool = False,
 ) -> list[dict[str, Any]]:
     _validate_filters(date_from, date_to, status)
-    params = {"date_from": date_from, "date_to": date_to}
+    params = {"date_from": date_from, "date_to": date_to, "include_archived": include_archived}
     with engine.connect() as connection:
         rows = connection.execute(
             text(
@@ -107,7 +108,7 @@ def list_project_summaries(
                           count(state.media_id) FILTER (WHERE state.category = 'duplicate') AS duplicate_count,
                           count(state.media_id) FILTER (WHERE state.category = 'rejected') AS rejected_count
                    FROM projects project LEFT JOIN receipt_state state ON state.project_id = project.id
-                   WHERE project.is_archived = FALSE
+                   WHERE (project.is_archived = FALSE OR :include_archived)
                    GROUP BY project.id ORDER BY project.created_at DESC, project.id DESC"""
             ),
             params,

@@ -29,7 +29,7 @@ type ReceiptAlbum = {
 type Project = { id: number; name: string; created_from: string; created_at: string; receipt_count: number; is_archived: boolean };
 type ProjectSubreceipt = { receipt_date: string | null; amount_candidate: string | null; amount_role: string; amount_confidence: string; payable_total: string | null; currency: string | null; evidence_text: string };
 type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; client_payment_id: number | null; payment_kind: "advance" | "client_payment" | null; source_type: "image" | "text" | "client_payment"; source_text: string | null; message_id: number; sent_at: string; sender_id: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string; receipt_breakdown: ProjectSubreceipt[] };
-type AppView = "settings" | "inbox" | "projects" | "review" | "export";
+type AppView = "settings" | "inbox" | "projects" | "review" | "export" | "reports";
 type ProjectSummary = {
   project_id: number; project_name: string; created_at: string | null; amount_check_count: number;
   counts: { confirmed_paid: number; payment_unverified: number; needs_review: number; possible_duplicate: number; duplicate: number; rejected: number };
@@ -205,7 +205,7 @@ async function api<T>(path: string, options: RequestInit = {}, csrfToken?: strin
 function App() {
   const [view, setView] = React.useState<AppView>(() => {
     const route = window.location.hash.slice(1);
-    return ["settings", "projects", "review", "export"].includes(route) ? route as AppView : "projects";
+    return ["settings", "projects", "review", "export", "reports"].includes(route) ? route as AppView : "projects";
   });
   const [initialLoading, setInitialLoading] = React.useState(true);
   const [csrfToken, setCsrfToken] = React.useState("");
@@ -239,6 +239,11 @@ function App() {
   const [projectPage, setProjectPage] = React.useState(1);
   const [projectPageSize, setProjectPageSize] = React.useState(10);
   const [projectSortOrder, setProjectSortOrder] = React.useState<"newest" | "oldest" | "problems">("newest");
+  const [reportProjectIds, setReportProjectIds] = React.useState<number[]>([]);
+  const [reportFrom, setReportFrom] = React.useState("");
+  const [reportTo, setReportTo] = React.useState("");
+  const [reportMonth, setReportMonth] = React.useState("");
+  const [reportResult, setReportResult] = React.useState<{ rows: ProjectSummary[]; from: string; to: string } | null>(null);
   const [exportProjectIds, setExportProjectIds] = React.useState<number[]>([]);
   const [unassigned, setUnassigned] = React.useState<UnassignedMedia[]>([]);
   const [unassignedHasMore, setUnassignedHasMore] = React.useState(false);
@@ -444,7 +449,7 @@ function App() {
   React.useEffect(() => {
     const syncRoute = () => {
       const route = window.location.hash.slice(1);
-      setView(["settings", "projects", "review", "export"].includes(route) ? route as AppView : "projects");
+      setView(["settings", "projects", "review", "export", "reports"].includes(route) ? route as AppView : "projects");
       setProjectReviewModal(false);
     };
     window.addEventListener("hashchange", syncRoute);
@@ -949,6 +954,7 @@ function App() {
     inbox: { eyebrow: "Імпорт Telegram", title: "Повідомлення", description: "Технічна історія імпортованих повідомлень Telegram." },
     projects: { eyebrow: "Облік витрат", title: "Проєкти", description: "Кількість чеків і сума витрат у гривнях за кожним проєктом." },
     review: { eyebrow: "Перевірка людиною", title: "Перевірка чеків", description: "Виправляйте розпізнані дані та фіксуйте рішення щодо чеків." },
+    reports: { eyebrow: "Аналітика", title: "Звіти", description: "Витрати за вибраними проєктами та періодом." },
     export: { eyebrow: "Звіти", title: "Експорт проєктів", description: "Завантажте впорядкований Excel-звіт із підсумками та розпізнаними чеками." },
   };
   const visibleUnassigned = unassigned.filter((receipt) => `${receipt.label_candidate ?? ""} ${receipt.text ?? ""} ${receipt.label_evidence.map((item) => item.text ?? "").join(" ")} ${receipt.message_id}`.toLocaleLowerCase().includes(unassignedSearch.toLocaleLowerCase()));
@@ -1046,7 +1052,7 @@ function App() {
         </div>
       </header>
       <nav className="primary-nav" aria-label="Головна навігація">
-        {([ ["projects", "Проєкти"], ["review", "Перевірка"], ["export", "Експорт"] ] as Array<[AppView, string]>).map(([key, label]) => <button key={key} type="button" className={`nav-item ${view === key ? "active" : ""}`} aria-current={view === key ? "page" : undefined} onClick={() => { window.history.pushState(null, "", `#${key}`); setView(key); setProjectReviewModal(false); setError(""); }}>
+        {([ ["projects", "Проєкти"], ["review", "Перевірка"], ["export", "Експорт"], ["reports", "Звіти"] ] as Array<[AppView, string]>).map(([key, label]) => <button key={key} type="button" className={`nav-item ${view === key ? "active" : ""}`} aria-current={view === key ? "page" : undefined} onClick={() => { window.history.pushState(null, "", `#${key}`); setView(key); setProjectReviewModal(false); setError(""); }}>
           {label}{key === "review" && actionableReviewCount > 0 && <span className="nav-count">{actionableReviewCount}</span>}
         </button>)}
       </nav>
@@ -1148,7 +1154,7 @@ function App() {
           <button className="project-summary-open" type="button" aria-expanded={selectedProjectId === summary.project_id} onClick={() => void openProject(summary.project_id)}><strong>{quantity(receiptsCount, "чек", "чеки", "чеків")}</strong>{paymentCount > 0 && <strong>{paymentCount} {quantity(paymentCount, "надходження", "надходження", "надходжень")}</strong>}<span>Витрати: {formatUAH(totalUAH)}</span>{receivedUAH > 0 && <span>Отримано від клієнта: {formatUAH(receivedUAH)}</span>}<small>{selectedProjectId === summary.project_id ? "Згорнути записи ↑" : "Переглянути записи ↓"}</small></button>
           {summary.amount_check_count > 0 && <div className="project-review-warning" role="status"><span>⚠ {quantity(summary.amount_check_count, "чек потребує перевірки суми", "чеки потребують перевірки суми", "чеків потребують перевірки суми")}</span><button type="button" onClick={() => { if (selectedProjectId !== summary.project_id) void openProject(summary.project_id); }}>Переглянути</button></div>}
           {selectedProjectId === summary.project_id && <div className="project-accordion" aria-label={`Чеки та надходження проєкту ${summary.project_name}`}>
-            <div className="project-accordion-heading"><strong>Чеки та надходження проєкту</strong><div className="action-row"><button className="button button-secondary" onClick={() => void act(() => archiveProject(summary.project_id))} disabled={busy}>Архівувати проєкт</button><button className="button button-danger-quiet" onClick={() => void removeProject(summary.project_id, summary.project_name)} disabled={busy}>Видалити проєкт</button></div></div>
+            <div className="project-accordion-heading"><strong>Чеки та надходження проєкту</strong><div className="action-row"><button className="button button-secondary" type="button" onClick={() => void openProject(summary.project_id)}>Закрити проєкт ↑</button><button className="button button-secondary" onClick={() => void act(() => archiveProject(summary.project_id))} disabled={busy}>Архівувати проєкт</button><button className="button button-danger-quiet" onClick={() => void removeProject(summary.project_id, summary.project_name)} disabled={busy}>Видалити проєкт</button></div></div>
             <form className="project-receipt-filters" onSubmit={applyProjectReceiptFilters}>
               <label>Фільтрувати за<select value={projectReceiptDateBasis} onChange={(event) => setProjectReceiptDateBasis(event.target.value as "message" | "receipt")}><option value="message">Датою повідомлення</option><option value="receipt">Датою на чеку</option></select></label>
               <label>Від<input type="date" lang="uk-UA" value={projectReceiptDateFrom} onChange={(event) => setProjectReceiptDateFrom(event.target.value)} /></label>
@@ -1261,6 +1267,15 @@ function App() {
         </div>
       </section>
       </>}
+      {view === "reports" && <section className="export-section panel">
+        <div className="panel-heading"><div><p className="eyebrow">Витрати за період</p><h3>Параметри звіту</h3></div><span className="state-tag">{reportProjectIds.length} з {projects.length} вибрано</span></div>
+        <p className="helper">Враховуються підтверджені чеки у гривнях, зокрема з неперевіреною оплатою. Дата — з чека; якщо її немає, використовується дата повідомлення в UTC.</p>
+        <div className="report-dates"><label>Місяць<input type="month" value={reportMonth} onChange={(event) => { const month = event.target.value; setReportMonth(month); if (month) { const [year, number] = month.split("-").map(Number); const last = new Date(Date.UTC(year, number, 0)).getUTCDate(); setReportFrom(`${month}-01`); setReportTo(`${month}-${String(last).padStart(2, "0")}`); } }} /></label><label>Від<input type="date" value={reportFrom} onChange={(event) => { setReportFrom(event.target.value); setReportMonth(""); }} /></label><label>До<input type="date" value={reportTo} onChange={(event) => { setReportTo(event.target.value); setReportMonth(""); }} /></label></div>
+        <label className="export-select-all"><input type="checkbox" checked={projects.length > 0 && reportProjectIds.length === projects.length} onChange={(event) => setReportProjectIds(event.target.checked ? projects.map((project) => project.id) : [])} /> Вибрати всі проєкти</label>
+        <div className="export-project-list">{projects.map((project) => <label className="export-project-option" key={project.id}><input type="checkbox" checked={reportProjectIds.includes(project.id)} onChange={(event) => setReportProjectIds((current) => event.target.checked ? [...current, project.id] : current.filter((id) => id !== project.id))} /><span><strong>{project.name}</strong><small>{project.is_archived ? "Архівний" : "Активний"}</small></span></label>)}</div>
+        <div className="action-row"><button className="button button-primary" disabled={busy || !reportFrom || !reportTo || reportProjectIds.length === 0} onClick={() => { if (reportFrom > reportTo) { setError(errorMessages.invalid_date_range); return; } void act(async () => { const params = new URLSearchParams({ date_from: reportFrom, date_to: reportTo, include_archived: "true" }); const result = await api<{ projects: ProjectSummary[] }>(`/api/v1/projects/summaries?${params}`); setReportResult({ rows: result.projects.filter((row) => reportProjectIds.includes(row.project_id)), from: reportFrom, to: reportTo }); }); }}>Сформувати звіт</button></div>
+        {reportResult && <div className="report-results" aria-live="polite"><h3>Витрати за {reportResult.from} — {reportResult.to}</h3>{reportResult.rows.map((row) => <div className="report-result-row" key={row.project_id}><span>{row.project_name}</span><strong>{formatUAH(row.totals_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.confirmed_paid) + Number(item.payment_unverified), 0))}</strong></div>)}<div className="report-result-row report-result-total"><span>Разом</span><strong>{formatUAH(reportResult.rows.reduce((sum, row) => sum + row.totals_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.confirmed_paid) + Number(item.payment_unverified), 0), 0))}</strong></div></div>}
+      </section>}
       {view === "export" && <section className="export-section panel">
         <div className="panel-heading"><div><p className="eyebrow">Формат Excel</p><h3>Проєкти для експорту</h3></div><span className="state-tag">{exportProjectIds.length} з {projects.length} вибрано</span></div>
         <p className="helper">У файл увійдуть розпізнані чеки у гривнях. Експорт містить підсумок для кожного проєкту й окремий аркуш із деталями чеків та текстом Telegram.</p>
