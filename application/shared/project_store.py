@@ -34,11 +34,14 @@ def add_receipt_label(source_type: str, receipt_id: int, value: str) -> None:
     if not table:
         raise ProjectStoreError("receipt_not_found", 404)
     with engine.begin() as connection:
-        row = connection.execute(text(f"SELECT project_id, receipt_labels FROM {table} WHERE id = :id FOR UPDATE"), {"id": receipt_id}).mappings().first()
+        project_field = ("COALESCE((SELECT project_id FROM receipt_reviews WHERE media_file_id=:id), project_id)"
+                         if source_type == "image" else "project_id")
+        row = connection.execute(text(f"SELECT {project_field} AS project_id, receipt_labels, receipt_labels_override FROM {table} WHERE id = :id FOR UPDATE"), {"id": receipt_id}).mappings().first()
         if not row:
             raise ProjectStoreError("receipt_not_found", 404)
-        if not any(existing.strip().lower() == label.lower() for existing in row["receipt_labels"]):
-            connection.execute(text(f"UPDATE {table} SET receipt_labels = array_append(receipt_labels, :label) WHERE id = :id"), {"id": receipt_id, "label": label})
+        column = "receipt_labels_override" if row["receipt_labels_override"] is not None else "receipt_labels"
+        if not any(existing.strip().lower() == label.lower() for existing in row[column]):
+            connection.execute(text(f"UPDATE {table} SET {column} = array_append({column}, :label) WHERE id = :id"), {"id": receipt_id, "label": label})
         label_id = connection.execute(text("""INSERT INTO bot_labels (name, normalized_name)
             VALUES (:label, :normalized) ON CONFLICT (normalized_name) DO UPDATE
             SET normalized_name = EXCLUDED.normalized_name RETURNING id"""),
@@ -47,6 +50,60 @@ def add_receipt_label(source_type: str, receipt_id: int, value: str) -> None:
             connection.execute(text("""INSERT INTO bot_project_labels (project_id, label_id)
                 VALUES (:project_id, :label_id) ON CONFLICT DO NOTHING"""),
                 {"project_id": row["project_id"], "label_id": label_id})
+
+
+def edit_receipt_label(source_type: str, receipt_id: int, old_label: str, replacement: str | None) -> None:
+    """Change the effective labels of one receipt without changing Telegram source text."""
+    tables = {"image": "media_files", "text": "text_receipts", "client_payment": "client_payments"}
+    table = tables.get(source_type)
+    if not table:
+        raise ProjectStoreError("receipt_not_found", 404)
+    old_label = re.sub(r"\s+", " ", old_label).strip()
+    if not old_label:
+        raise ProjectStoreError("invalid_receipt_label", 422)
+    if replacement is not None:
+        replacement = re.sub(r"\s+", " ", replacement).strip()
+        if not replacement or len(replacement) > 80 or "(" in replacement or ")" in replacement:
+            raise ProjectStoreError("invalid_receipt_label", 422)
+    if source_type == "image":
+        query = """SELECT item.receipt_labels, item.receipt_labels_override,
+                   COALESCE(review.project_id, item.project_id) AS project_id,
+                   concat_ws(' ', message.text, album.label_candidate, project.name) AS label_context
+                   FROM media_files item JOIN telegram_messages message ON message.id=item.telegram_message_id
+                   LEFT JOIN receipt_reviews review ON review.media_file_id=item.id
+                   LEFT JOIN telegram_albums album ON album.id=message.album_id
+                   LEFT JOIN projects project ON project.id=COALESCE(review.project_id, item.project_id)
+                   WHERE item.id=:id FOR UPDATE OF item"""
+    else:
+        query = f"""SELECT item.receipt_labels, item.receipt_labels_override, item.project_id,
+                    concat_ws(' ', message.text, project.name) AS label_context
+                    FROM {table} item JOIN telegram_messages message ON message.id=item.telegram_message_row_id
+                    LEFT JOIN projects project ON project.id=item.project_id
+                    WHERE item.id=:id FOR UPDATE OF item"""
+    with engine.begin() as connection:
+        row = connection.execute(text(query), {"id": receipt_id}).mappings().first()
+        if not row:
+            raise ProjectStoreError("receipt_not_found", 404)
+        source = row["receipt_labels_override"]
+        if source is None:
+            source = extract_labels(" ".join(f"({label})" for label in row["receipt_labels"]) + " " + (row["label_context"] or ""))
+        current = list(source)
+        if not any(label.casefold() == old_label.casefold() for label in current):
+            raise ProjectStoreError("receipt_label_not_found", 409)
+        updated = [label for label in current if label.casefold() != old_label.casefold()]
+        if replacement is not None and not any(label.casefold() == replacement.casefold() for label in updated):
+            updated.append(replacement)
+        connection.execute(text(f"UPDATE {table} SET receipt_labels_override=:labels WHERE id=:id"),
+                           {"labels": updated, "id": receipt_id})
+        if replacement is not None:
+            label_id = connection.execute(text("""INSERT INTO bot_labels(name, normalized_name)
+                VALUES (:label,:normalized) ON CONFLICT (normalized_name) DO UPDATE
+                SET normalized_name=EXCLUDED.normalized_name RETURNING id"""),
+                {"label": replacement, "normalized": replacement.lower()}).scalar_one()
+            if row["project_id"] is not None:
+                connection.execute(text("""INSERT INTO bot_project_labels(project_id,label_id)
+                    VALUES (:project_id,:label_id) ON CONFLICT DO NOTHING"""),
+                    {"project_id": row["project_id"], "label_id": label_id})
 
 
 def normalize_project_label(value: str) -> str:
@@ -212,7 +269,7 @@ def list_project_receipts(
                               COALESCE(review.project_id, media.project_id) AS project_id,
                               message.text AS source_text,
                               concat_ws(' ', message.text, album.label_candidate, project.name) AS label_context,
-                              media.receipt_labels
+                              media.receipt_labels, media.receipt_labels_override
                        FROM media_files media
                        JOIN telegram_messages message ON message.id = media.telegram_message_id
                        LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
@@ -238,17 +295,19 @@ def list_project_receipts(
                               'completed'::TEXT AS job_status, NULL::TEXT AS extraction_model,
                               '[]'::JSONB AS receipt_breakdown,
                               receipt.project_id, message.text AS source_text,
-                              concat_ws(' ', message.text, project.name) AS label_context, receipt.receipt_labels
+                              concat_ws(' ', message.text, project.name) AS label_context, receipt.receipt_labels, receipt.receipt_labels_override
                        FROM text_receipts receipt
                        JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
                        JOIN projects project ON project.id = receipt.project_id
                        WHERE receipt.project_id = :project_id
                    ) receipts
-                   WHERE (CAST(:label AS TEXT) IS NULL OR EXISTS (
+                   WHERE (CAST(:label AS TEXT) IS NULL OR CASE WHEN receipt_labels_override IS NOT NULL THEN EXISTS (
+                          SELECT 1 FROM unnest(receipt_labels_override) AS overridden_label
+                          WHERE lower(btrim(overridden_label)) = lower(btrim(CAST(:label AS TEXT)))) ELSE (EXISTS (
                           SELECT 1 FROM unnest(receipt_labels) AS stored_label
                           WHERE lower(btrim(stored_label)) = lower(btrim(CAST(:label AS TEXT)))) OR EXISTS (
                           SELECT 1 FROM regexp_matches(label_context, '\\(([^()]*)\\)', 'g') AS found
-                          WHERE lower(btrim(found[1])) = lower(btrim(CAST(:label AS TEXT)))))
+                          WHERE lower(btrim(found[1])) = lower(btrim(CAST(:label AS TEXT))))) END)
                      AND (CAST(:date_from AS DATE) IS NULL OR
                           CASE WHEN :date_basis = 'receipt' THEN receipt_date
                                ELSE (sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END >= CAST(:date_from AS DATE))
@@ -270,16 +329,18 @@ def list_project_receipts(
                           'none'::TEXT AS download_state, 'completed'::TEXT AS job_status,
                           NULL::TEXT AS extraction_model, '[]'::JSONB AS receipt_breakdown,
                           payment.project_id, message.text AS source_text,
-                          concat_ws(' ', message.text, project.name) AS label_context, payment.receipt_labels
+                          concat_ws(' ', message.text, project.name) AS label_context, payment.receipt_labels, payment.receipt_labels_override
                    FROM client_payments payment
                    JOIN telegram_messages message ON message.id = payment.telegram_message_row_id
                    JOIN projects project ON project.id = payment.project_id
                    WHERE payment.project_id = :project_id
-                     AND (CAST(:label AS TEXT) IS NULL OR EXISTS (
+                     AND (CAST(:label AS TEXT) IS NULL OR CASE WHEN payment.receipt_labels_override IS NOT NULL THEN EXISTS (
+                          SELECT 1 FROM unnest(payment.receipt_labels_override) AS overridden_label
+                          WHERE lower(btrim(overridden_label)) = lower(btrim(CAST(:label AS TEXT)))) ELSE (EXISTS (
                           SELECT 1 FROM unnest(payment.receipt_labels) AS stored_label
                           WHERE lower(btrim(stored_label)) = lower(btrim(CAST(:label AS TEXT)))) OR EXISTS (
                           SELECT 1 FROM regexp_matches(concat_ws(' ', message.text, project.name), '\\(([^()]*)\\)', 'g') AS found
-                          WHERE lower(btrim(found[1])) = lower(btrim(CAST(:label AS TEXT)))))
+                          WHERE lower(btrim(found[1])) = lower(btrim(CAST(:label AS TEXT))))) END)
                      AND (CAST(:date_from AS DATE) IS NULL OR
                           CASE WHEN :date_basis = 'receipt' THEN payment.payment_date
                                ELSE (message.sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END >= CAST(:date_from AS DATE))
@@ -310,7 +371,7 @@ def list_project_receipts(
              else ("extracted" if row["source_type"] == "image" and row["extraction_model"] else
                    ("extracted" if row["source_type"] == "text" else row["job_status"] or row["download_state"])),
          "receipt_breakdown": row["receipt_breakdown"] or [],
-         "labels": extract_labels(" ".join(f"({label})" for label in row["receipt_labels"]) + " " + (row["label_context"] or ""))}
+         "labels": extract_labels(" ".join(f"({label})" for label in (row["receipt_labels_override"] if row["receipt_labels_override"] is not None else row["receipt_labels"])) + ("" if row["receipt_labels_override"] is not None else " " + (row["label_context"] or "")))}
         for row in rows
     ]
 

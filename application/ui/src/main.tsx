@@ -113,6 +113,7 @@ const labels: Record<string, string> = {
 
 const errorMessages: Record<string, string> = {
   invalid_receipt_label: "Введіть лейбл до 80 символів без дужок.",
+  receipt_label_not_found: "Цей лейбл уже змінено або прибрано. Оновіть список чеків.",
   unauthenticated: "Потрібна автентифікація.", invalid_access_identity: "Цьому користувачу не дозволено доступ.",
   csrf_or_forbidden: "Запит відхилено: перевірте джерело запиту та спробуйте ще раз.",
   audit_unavailable: "Не вдалося записати подію аудиту.", storage_unavailable: "Не вдалося звернутися до бази даних.",
@@ -226,6 +227,7 @@ function App() {
   const [projectReceipts, setProjectReceipts] = React.useState<ProjectReceipt[]>([]);
   const [labelEditingKey, setLabelEditingKey] = React.useState<string | null>(null);
   const [newReceiptLabel, setNewReceiptLabel] = React.useState("");
+  const [editingOriginalReceiptLabel, setEditingOriginalReceiptLabel] = React.useState<string | null>(null);
   const [projectLoading, setProjectLoading] = React.useState(false);
   const [projectReviewModal, setProjectReviewModal] = React.useState(false);
   const [projectHasMore, setProjectHasMore] = React.useState(false);
@@ -1199,7 +1201,15 @@ function App() {
               return <article className="project-receipt-row" key={receiptKey}>
                 <div className="project-receipt-copy">
                   <strong>{title}</strong>
-                  {receipt.labels.length > 0 && <div className="receipt-labels" aria-label="Лейбли чека">{receipt.labels.map((label, labelIndex) => <span className="receipt-label" key={`${label}-${labelIndex}`}>{label}</span>)}</div>}
+                  {receipt.labels.length > 0 && <div className="receipt-labels" aria-label="Лейбли чека">{receipt.labels.map((label, labelIndex) => <span className="receipt-label" key={`${label}-${labelIndex}`}>{label}<button type="button" disabled={busy} title="Змінити лейбл у цьому записі" aria-label={`Змінити лейбл ${label}`} onClick={() => { setLabelEditingKey(receiptKey); setEditingOriginalReceiptLabel(label); setNewReceiptLabel(label); }}>✎</button><button type="button" disabled={busy} title="Прибрати лейбл із цього запису" aria-label={`Прибрати лейбл ${label}`} onClick={() => {
+                    const receiptId = receipt.media_id ?? receipt.text_receipt_id ?? receipt.client_payment_id;
+                    if (receiptId === null || !window.confirm(`Прибрати лейбл «${label}» з цього запису?`)) return;
+                    void act(async () => {
+                      await api(`/api/v1/project-receipts/${receipt.source_type}/${receiptId}/labels`, { method: "PATCH", body: JSON.stringify({ label, replacement: null }) }, csrfToken);
+                      setLabelEditingKey(null); setEditingOriginalReceiptLabel(null); setNewReceiptLabel("");
+                      await refreshSelectedProjectReceipts(); setMessage("Лейбл прибрано з цього запису.");
+                    });
+                  }}>×</button></span>)}</div>}
                   {isClientPayment ? <span className="state-tag good">Надходження підтверджено</span> : <span className={`state-tag ${receipt.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(receipt.status, receipt.extraction_status, receipt.payable_total, receipt.currency)}</span>}
                   <small>{isClientPayment ? "Дата надходження" : "Дата на чеку"}: {receipt.receipt_date ?? "не визначена"}</small>
                   {!isClientPayment && receipt.receipt_breakdown.length > 1 && <div className="project-subreceipts"><strong>Підчеки цього чека ({receipt.receipt_breakdown.length})</strong>{receipt.receipt_breakdown.map((subreceipt, subIndex) => <span key={subIndex}>Підчек {subIndex + 1}: {subreceipt.payable_total ? `${subreceipt.currency ?? receipt.currency ?? "UAH"} ${subreceipt.payable_total}` : subreceipt.amount_candidate ? `потрібно перевірити суму ${subreceipt.amount_candidate}` : "суму не визначено"}</span>)}</div>}
@@ -1213,12 +1223,14 @@ function App() {
                     const label = newReceiptLabel.trim();
                     if (receiptId === null || !label) return;
                     void act(async () => {
-                      await api(`/api/v1/project-receipts/${receipt.source_type}/${receiptId}/labels`, { method: "POST", body: JSON.stringify({ label }) }, csrfToken);
-                      setLabelEditingKey(null); setNewReceiptLabel("");
+                      await api(`/api/v1/project-receipts/${receipt.source_type}/${receiptId}/labels`, editingOriginalReceiptLabel === null
+                        ? { method: "POST", body: JSON.stringify({ label }) }
+                        : { method: "PATCH", body: JSON.stringify({ label: editingOriginalReceiptLabel, replacement: label }) }, csrfToken);
+                      setLabelEditingKey(null); setEditingOriginalReceiptLabel(null); setNewReceiptLabel("");
                       await refreshSelectedProjectReceipts();
-                      setMessage("Лейбл додано.");
+                      setMessage(editingOriginalReceiptLabel === null ? "Лейбл додано." : "Лейбл змінено для цього запису.");
                     });
-                  }}><label>Новий лейбл<input value={newReceiptLabel} onChange={(event) => setNewReceiptLabel(event.target.value)} maxLength={80} placeholder="Наприклад, матеріали" autoFocus /></label><button className="button button-primary" type="submit" disabled={busy || !newReceiptLabel.trim()}>Зберегти</button><button className="button button-secondary" type="button" onClick={() => { setLabelEditingKey(null); setNewReceiptLabel(""); }}>Скасувати</button></form> : <button className="button button-secondary" type="button" onClick={() => { setLabelEditingKey(receiptKey); setNewReceiptLabel(""); }}>Додати лейбл</button>}
+                  }}><label>{editingOriginalReceiptLabel === null ? "Новий лейбл" : "Змінити лейбл"}<input value={newReceiptLabel} onChange={(event) => setNewReceiptLabel(event.target.value)} maxLength={80} placeholder="Наприклад, матеріали" autoFocus /></label><button className="button button-primary" type="submit" disabled={busy || !newReceiptLabel.trim()}>Зберегти</button><button className="button button-secondary" type="button" onClick={() => { setLabelEditingKey(null); setEditingOriginalReceiptLabel(null); setNewReceiptLabel(""); }}>Скасувати</button></form> : <button className="button button-secondary" type="button" onClick={() => { setLabelEditingKey(receiptKey); setEditingOriginalReceiptLabel(null); setNewReceiptLabel(""); }}>Додати лейбл</button>}
                   {receipt.source_type === "image" && receipt.media_id !== null && <>
                     <button className="button button-secondary" onClick={() => void openReview(receipt.media_id!, true)}>Перевірити чек</button>
                     {receipt.status !== "rejected" && <button className="button button-danger-quiet" disabled={busy} onClick={() => rejectProjectReceipt(receipt.media_id!)}>Відхилити</button>}
