@@ -28,7 +28,7 @@ See [DEPLOYMENT.md](DEPLOYMENT.md) for health checks, restart behavior, migratio
 
 The optional bot accepts private messages only from configured numeric Telegram user IDs.
 It publishes to the existing monitored channel; only the existing importer creates receipt
-records. Apply migrations through `026_quick_projects.sql` before enabling the service.
+records. Apply migrations through `027_project_labels.sql` before enabling the service.
 Create a bot with BotFather, add it as a channel administrator with posting rights, and
 configure `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_CHANNEL_ID` (numeric ID including `-100`),
 and `TELEGRAM_BOT_ALLOWED_USER_IDS` (comma-separated numeric user IDs) in the server's
@@ -38,6 +38,8 @@ multiple polling instances using the same token, and do not configure a webhook 
 The bot requires outbound HTTPS to Telegram; it does not expose an inbound endpoint.
 
 Users send photos or expense text, select a project and optional labels, and confirm.
+The label picker starts with labels used for the selected project, including labels
+from historical receipts; users can also open the complete list or create a label.
 Separate photos can be collected before pressing the done button. Send different objects
 in separate submissions. Telegram-protected content may not be forwardable. Photo
 captions from the source are not included: the bot generates the channel caption from

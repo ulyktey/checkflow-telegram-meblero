@@ -225,9 +225,42 @@ def projects(uid, state, page=0, search=""):
     send(uid, "Оберіть об’єкт:", buttons)
 
 
-def labels(uid, state, page=0):
-    available = rows("SELECT id,name FROM bot_labels ORDER BY name LIMIT 9 OFFSET :offset", offset=page*8)
-    state.update(step="labels", label_page=page)
+def sync_project_labels(project_id):
+    """Include labels imported since the initial history migration."""
+    with engine.begin() as db:
+        db.execute(text("""INSERT INTO bot_labels (name, normalized_name)
+                           SELECT min(name), normalized_name FROM bot_historical_project_labels
+                           WHERE project_id=:project_id GROUP BY normalized_name
+                           ON CONFLICT (normalized_name) DO NOTHING"""), {"project_id": project_id})
+        db.execute(text("""INSERT INTO bot_project_labels (project_id, label_id)
+                           SELECT DISTINCT h.project_id, l.id FROM bot_historical_project_labels h
+                           JOIN bot_labels l ON l.normalized_name=h.normalized_name
+                           WHERE h.project_id=:project_id ON CONFLICT (project_id,label_id) DO NOTHING"""),
+                   {"project_id": project_id})
+
+
+def remember_project_labels(project_id, names):
+    if not names:
+        return
+    with engine.begin() as db:
+        db.execute(text("""INSERT INTO bot_project_labels (project_id,label_id)
+                           SELECT :project_id,id FROM bot_labels
+                           WHERE normalized_name = ANY(CAST(:names AS TEXT[]))
+                           ON CONFLICT (project_id,label_id) DO NOTHING"""),
+                   {"project_id": project_id, "names": [name.strip().lower() for name in names]})
+
+
+def labels(uid, state, page=0, scope=None):
+    scope = scope or state.get("label_scope", "project")
+    if scope == "project":
+        sync_project_labels(state["project_id"])
+        available = rows("""SELECT l.id,l.name FROM bot_labels l
+                            JOIN bot_project_labels pl ON pl.label_id=l.id
+                            WHERE pl.project_id=:project_id ORDER BY l.name,l.id LIMIT 9 OFFSET :offset""",
+                         project_id=state["project_id"], offset=page*8)
+    else:
+        available = rows("SELECT id,name FROM bot_labels ORDER BY name,id LIMIT 9 OFFSET :offset", offset=page*8)
+    state.update(step="labels", label_page=page, label_scope=scope)
     save(uid, state)
     selected = state.get("labels", [])
     buttons = [[button(("✅ " if x["name"] in selected else "") + x["name"], f"l{x['id']}", state)] for x in available[:8]]
@@ -235,8 +268,12 @@ def labels(uid, state, page=0):
     if page: nav.append(button("⬅️ Назад", f"lp{page-1}", state))
     if len(available) > 8: nav.append(button("Далі ➡️", f"lp{page+1}", state))
     if nav: buttons.append(nav)
-    buttons += [[button("➕ Новий лейбл", "newlabel", state)], [button("Готово / пропустити", "ready", state)]]
-    send(uid, "Оберіть лейбли або пропустіть:", buttons)
+    buttons += [[button("📋 Усі лейбли" if scope == "project" else "📍 Лейбли об’єкта",
+                        "lglobal" if scope == "project" else "lproject", state)],
+                [button("➕ Новий лейбл", "newlabel", state)], [button("Готово / пропустити", "ready", state)]]
+    title = "Лейбли цього об’єкта" if scope == "project" else "Усі лейбли"
+    chosen = ", ".join(selected) if selected else "немає"
+    send(uid, f"{title}:" + ("\nПоки немає лейблів." if not available else "") + f"\nОбрано: {chosen}", buttons)
 
 
 def summary(uid, state):
@@ -288,6 +325,11 @@ def publish(uid, state):
         log.error("Publication failed or outcome unknown for user %s", uid)
         send(uid, "⚠️ Результат публікації невідомий. Перевірте канал перед повторним надсиланням. /cancel — закрити заявку.")
         return
+    try:
+        remember_project_labels(state["project_id"], state.get("labels", []))
+    except Exception as exc:
+        # The imported channel message will supply the labels on a later refresh.
+        log.error("Could not remember project labels (%s)", type(exc).__name__)
     send(uid, "✅ Опубліковано в каналі. Система імпортує повідомлення за своїм розкладом.")
 
 
@@ -359,7 +401,7 @@ def handle(update):
             save(uid, {}); send(uid, "Надішліть фото або текст витрати. Об’єкти: /objects")
         elif step == "photos" and action == "done": projects(uid, state)
         elif action == "choose" and step == "confirm": projects(uid, state)
-        elif action == "labels" and step == "confirm": labels(uid, state)
+        elif action == "labels" and step == "confirm": labels(uid, state, scope="project")
         elif step == "project" and action.startswith("page") and action[4:].isdigit(): projects(uid, state, int(action[4:]), state.get("search", ""))
         elif step == "project" and action == "search":
             state["step"] = "search"; save(uid, state); send(uid, "Введіть частину назви об’єкта:")
@@ -371,7 +413,7 @@ def handle(update):
             except ProjectStoreError:
                 send(uid, "Назва вже використовується. Оберіть об’єкт або уточніть назву.")
                 projects(uid, state, search=state["proposed_project"]); return
-            state.update(project_id=project["id"], project_name=project["name"], labels=[])
+            state.update(project_id=project["id"], project_name=project["name"], labels=[], label_scope="project")
             labels(uid, state)
         elif step == "confirm_project" and action == "choose_existing":
             projects(uid, state, search=state["proposed_project"])
@@ -382,8 +424,10 @@ def handle(update):
             else:
                 found = rows("SELECT id,name FROM projects WHERE NOT is_archived AND id=:id", id=int(action[1:]))
             if not found: send(uid, "Активний об’єкт не знайдено. Якщо його архівовано, спершу відновіть його в розділі «Мої об’єкти»."); projects(uid, state); return
-            state.update(project_id=found[0]["id"], project_name=found[0]["name"], labels=[])
+            state.update(project_id=found[0]["id"], project_name=found[0]["name"], labels=[], label_scope="project")
             labels(uid, state)
+        elif step == "labels" and action == "lglobal": labels(uid, state, scope="global")
+        elif step == "labels" and action == "lproject": labels(uid, state, scope="project")
         elif step == "labels" and action.startswith("lp") and action[2:].isdigit(): labels(uid, state, int(action[2:]))
         elif step == "labels" and action.startswith("l") and action[1:].isdigit():
             found = rows("SELECT name FROM bot_labels WHERE id=:id", id=int(action[1:]))
@@ -439,7 +483,10 @@ def handle(update):
         if len(body) > 80 or any(c in body for c in "()\n"):
             send(uid, "Лейбл має бути одним рядком до 80 символів, без дужок."); return
         with engine.begin() as db:
-            db.execute(text("INSERT INTO bot_labels(name,normalized_name) VALUES (:name,:norm) ON CONFLICT (normalized_name) DO NOTHING"), {"name": body, "norm": body.casefold()})
+            db.execute(text("INSERT INTO bot_labels(name,normalized_name) VALUES (:name,:norm) ON CONFLICT (normalized_name) DO NOTHING"), {"name": body, "norm": body.lower()})
+            canonical = db.execute(text("SELECT name FROM bot_labels WHERE normalized_name=:norm"), {"norm": body.lower()}).scalar_one()
+        if canonical not in state.setdefault("labels", []):
+            state["labels"].append(canonical)
         labels(uid, state); return
     photos = (message or {}).get("photo")
     message_id = (message or {}).get("message_id")

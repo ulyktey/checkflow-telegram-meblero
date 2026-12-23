@@ -25,6 +25,25 @@ with patch.dict(sys.modules, {"sqlalchemy": sqlalchemy, "shared": shared, "share
 
 
 class BotIntakeTests(unittest.TestCase):
+    def test_project_labels_are_shown_before_global_labels(self):
+        state = {"nonce": "abc", "project_id": 9, "labels": []}
+        with patch.object(bot, "sync_project_labels") as sync, patch.object(bot, "rows", return_value=[{"id": 1, "name": "Доставка"}]) as query, \
+             patch.object(bot, "save"), patch.object(bot, "send") as send:
+            bot.labels(10, state)
+        sync.assert_called_once_with(9)
+        self.assertEqual(query.call_args.kwargs["project_id"], 9)
+        self.assertIn("Лейбли цього об’єкта", send.call_args.args[1])
+        self.assertIn("Усі лейбли", str(send.call_args))
+
+    def test_global_labels_remain_available_separately(self):
+        state = {"nonce": "abc", "project_id": 9, "labels": []}
+        with patch.object(bot, "sync_project_labels") as sync, patch.object(bot, "rows", return_value=[]), \
+             patch.object(bot, "save"), patch.object(bot, "send") as send:
+            bot.labels(10, state, scope="global")
+        sync.assert_not_called()
+        self.assertEqual(state["label_scope"], "global")
+        self.assertIn("Лейбли об’єкта", str(send.call_args))
+
     def test_month_selection_includes_year_boundary(self):
         state = {"nonce": "abc", "object_id": 7}
         with patch.object(bot, "save"), patch.object(bot, "send") as send:
@@ -187,8 +206,9 @@ class BotIntakeTests(unittest.TestCase):
         def fake_api(method, **kwargs):
             calls.append((method, kwargs))
             return [{"message_id": 1}, {"message_id": 2}]
-        with patch.object(bot, "CHANNEL", "-100123"), patch.object(bot, "rows", return_value=[{"name": state["project_name"]}]), patch.object(bot, "save", side_effect=lambda uid, s: states.append(s.copy())), patch.object(bot, "api", side_effect=fake_api), patch.object(bot, "send"):
+        with patch.object(bot, "CHANNEL", "-100123"), patch.object(bot, "rows", return_value=[{"name": state["project_name"]}]), patch.object(bot, "save", side_effect=lambda uid, s: states.append(s.copy())), patch.object(bot, "api", side_effect=fake_api), patch.object(bot, "send"), patch.object(bot, "remember_project_labels") as remember:
             bot.publish(10, state)
+        remember.assert_called_once_with(7, ["Матеріали"])
         self.assertEqual(calls[0][0], "sendMediaGroup")
         self.assertEqual(calls[0][1]["chat_id"], "-100123")
         self.assertEqual(calls[0][1]["media"][0]["caption"], "Винники - Галицька 23 (Матеріали)")
@@ -197,8 +217,9 @@ class BotIntakeTests(unittest.TestCase):
 
     def test_ambiguous_failure_does_not_retry(self):
         state = {"step": "confirm", "project_id": 7, "project_name": "Об’єкт 1", "photos": ["a"], "labels": []}
-        with patch.object(bot, "rows", return_value=[{"name": "Об’єкт 1"}]), patch.object(bot, "save"), patch.object(bot, "api", side_effect=RuntimeError("timeout")) as api, patch.object(bot, "send"):
+        with patch.object(bot, "rows", return_value=[{"name": "Об’єкт 1"}]), patch.object(bot, "save"), patch.object(bot, "api", side_effect=RuntimeError("timeout")) as api, patch.object(bot, "send"), patch.object(bot, "remember_project_labels") as remember:
             bot.publish(10, state)
+        remember.assert_not_called()
         self.assertEqual(api.call_count, 1)
         self.assertEqual(state["step"], "uncertain")
 
