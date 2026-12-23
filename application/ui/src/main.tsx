@@ -112,6 +112,7 @@ const labels: Record<string, string> = {
 };
 
 const errorMessages: Record<string, string> = {
+  invalid_receipt_label: "Введіть лейбл до 80 символів без дужок.",
   unauthenticated: "Потрібна автентифікація.", invalid_access_identity: "Цьому користувачу не дозволено доступ.",
   csrf_or_forbidden: "Запит відхилено: перевірте джерело запиту та спробуйте ще раз.",
   audit_unavailable: "Не вдалося записати подію аудиту.", storage_unavailable: "Не вдалося звернутися до бази даних.",
@@ -223,6 +224,8 @@ function App() {
   const [renamingProjectId, setRenamingProjectId] = React.useState<number | null>(null);
   const [renamingProjectName, setRenamingProjectName] = React.useState("");
   const [projectReceipts, setProjectReceipts] = React.useState<ProjectReceipt[]>([]);
+  const [labelEditingKey, setLabelEditingKey] = React.useState<string | null>(null);
+  const [newReceiptLabel, setNewReceiptLabel] = React.useState("");
   const [projectLoading, setProjectLoading] = React.useState(false);
   const [projectReviewModal, setProjectReviewModal] = React.useState(false);
   const [projectHasMore, setProjectHasMore] = React.useState(false);
@@ -1204,6 +1207,18 @@ function App() {
                   {(receipt.source_type === "text" || isClientPayment) && receipt.source_text && <span>Текст Telegram: {receipt.source_text}</span>}
                 </div>
                 <div className="project-receipt-actions">
+                  {labelEditingKey === receiptKey ? <form className="receipt-label-entry" onSubmit={(event) => {
+                    event.preventDefault();
+                    const receiptId = receipt.media_id ?? receipt.text_receipt_id ?? receipt.client_payment_id;
+                    const label = newReceiptLabel.trim();
+                    if (receiptId === null || !label) return;
+                    void act(async () => {
+                      await api(`/api/v1/project-receipts/${receipt.source_type}/${receiptId}/labels`, { method: "POST", body: JSON.stringify({ label }) }, csrfToken);
+                      setLabelEditingKey(null); setNewReceiptLabel("");
+                      await refreshSelectedProjectReceipts();
+                      setMessage("Лейбл додано.");
+                    });
+                  }}><label>Новий лейбл<input value={newReceiptLabel} onChange={(event) => setNewReceiptLabel(event.target.value)} maxLength={80} placeholder="Наприклад, матеріали" autoFocus /></label><button className="button button-primary" type="submit" disabled={busy || !newReceiptLabel.trim()}>Зберегти</button><button className="button button-secondary" type="button" onClick={() => { setLabelEditingKey(null); setNewReceiptLabel(""); }}>Скасувати</button></form> : <button className="button button-secondary" type="button" onClick={() => { setLabelEditingKey(receiptKey); setNewReceiptLabel(""); }}>Додати лейбл</button>}
                   {receipt.source_type === "image" && receipt.media_id !== null && <>
                     <button className="button button-secondary" onClick={() => void openReview(receipt.media_id!, true)}>Перевірити чек</button>
                     {receipt.status !== "rejected" && <button className="button button-danger-quiet" disabled={busy} onClick={() => rejectProjectReceipt(receipt.media_id!)}>Відхилити</button>}

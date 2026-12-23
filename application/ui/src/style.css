@@ -276,6 +276,9 @@ h1 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
 .project-receipt-row strong { color: #35425a; font-size: 13px; }
 .project-receipt-row span { color: #778399; font-size: 11px; }
 .receipt-reassign { display: flex; align-items: end; gap: 8px; }
+.receipt-label-entry { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.receipt-label-entry label { display: grid; gap: 5px; color: #56647a; font-size: 10px; font-weight: 650; }
+.receipt-label-entry input { min-width: 170px; min-height: 38px; padding: 7px 9px; border: 1px solid #d9e0e9; border-radius: 9px; color: #35425a; font: inherit; font-size: 11px; }
 .receipt-reassign label { display: grid; gap: 5px; color: #56647a; font-size: 10px; font-weight: 650; }
 .receipt-reassign select { min-width: 170px; min-height: 38px; padding: 7px 9px; border: 1px solid #d9e0e9; border-radius: 9px; background: white; color: #35425a; font: inherit; font-size: 11px; }
 .receipt-modal-backdrop { position: fixed; inset: 0; z-index: 1000; display: flex; justify-content: center; align-items: flex-start; overflow-y: auto; padding: 24px; background: #17223699; }

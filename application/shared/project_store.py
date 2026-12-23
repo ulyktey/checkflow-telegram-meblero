@@ -25,6 +25,30 @@ class ProjectStoreError(ValueError):
         self.status_code = status_code
 
 
+def add_receipt_label(source_type: str, receipt_id: int, value: str) -> None:
+    label = re.sub(r"\s+", " ", value).strip()
+    if not label or len(label) > 80 or "(" in label or ")" in label:
+        raise ProjectStoreError("invalid_receipt_label", 422)
+    tables = {"image": "media_files", "text": "text_receipts", "client_payment": "client_payments"}
+    table = tables.get(source_type)
+    if not table:
+        raise ProjectStoreError("receipt_not_found", 404)
+    with engine.begin() as connection:
+        row = connection.execute(text(f"SELECT project_id, receipt_labels FROM {table} WHERE id = :id FOR UPDATE"), {"id": receipt_id}).mappings().first()
+        if not row:
+            raise ProjectStoreError("receipt_not_found", 404)
+        if not any(existing.strip().lower() == label.lower() for existing in row["receipt_labels"]):
+            connection.execute(text(f"UPDATE {table} SET receipt_labels = array_append(receipt_labels, :label) WHERE id = :id"), {"id": receipt_id, "label": label})
+        label_id = connection.execute(text("""INSERT INTO bot_labels (name, normalized_name)
+            VALUES (:label, :normalized) ON CONFLICT (normalized_name) DO UPDATE
+            SET normalized_name = EXCLUDED.normalized_name RETURNING id"""),
+            {"label": label, "normalized": label.lower()}).scalar_one()
+        if row["project_id"] is not None:
+            connection.execute(text("""INSERT INTO bot_project_labels (project_id, label_id)
+                VALUES (:project_id, :label_id) ON CONFLICT DO NOTHING"""),
+                {"project_id": row["project_id"], "label_id": label_id})
+
+
 def normalize_project_label(value: str) -> str:
     return re.sub(r"\s+", " ", value, flags=re.UNICODE).strip().casefold()
 

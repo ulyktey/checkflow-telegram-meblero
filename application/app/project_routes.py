@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from shared.project_store import (
     ProjectStoreError,
+    add_receipt_label,
     assign_media_project,
     assign_text_message_as_client_payment,
     assign_text_message_to_project,
@@ -46,6 +47,16 @@ class ProjectInput(BaseModel):
 class AssignmentInput(BaseModel):
     model_config = {"extra": "forbid"}
     project_id: int | None
+
+
+class ReceiptLabelInput(BaseModel):
+    model_config = {"extra": "forbid"}
+    label: str = Field(min_length=1, max_length=80)
+
+
+@router.post("/project-receipts/{source_type}/{receipt_id}/labels")
+async def add_receipt_label_route(source_type: str, receipt_id: int, payload: ReceiptLabelInput) -> Any:
+    return await _call(add_receipt_label, "Could not add receipt label.", "result", source_type, receipt_id, payload.label)
 
 
 class TextReceiptInput(BaseModel):
