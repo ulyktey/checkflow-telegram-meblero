@@ -3,6 +3,7 @@ import importlib.util
 import sys
 import types
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,6 +25,24 @@ with patch.dict(sys.modules, {"sqlalchemy": sqlalchemy, "shared": shared, "share
 
 
 class BotIntakeTests(unittest.TestCase):
+    def test_month_selection_includes_year_boundary(self):
+        state = {"nonce": "abc", "object_id": 7}
+        with patch.object(bot, "save"), patch.object(bot, "send") as send:
+            bot.month_menu(10, state, today=date(2025, 1, 15))
+        buttons = send.call_args.args[2]
+        self.assertEqual(buttons[0][0]["callback_data"], "abc:om202501")
+        self.assertEqual(buttons[0][1]["callback_data"], "abc:om202412")
+        self.assertEqual(state["step"], "object_months")
+
+    def test_month_totals_filter_leap_february_including_archived(self):
+        project = {"id": 7, "name": "Об’єкт 7", "is_archived": True, "normalized_name": "об’єкт 7"}
+        state = {"nonce": "abc"}
+        with patch.object(bot, "rows", return_value=[project]), patch.object(bot, "list_project_summaries", return_value=[]) as summary_query, \
+             patch.object(bot, "save"), patch.object(bot, "send") as send:
+            bot.object_detail(10, state, 7, (2024, 2))
+        summary_query.assert_called_once_with(include_archived=True, date_from=date(2024, 2, 1), date_to=date(2024, 2, 29))
+        self.assertIn("лютий 2024", send.call_args.args[1])
+
     def test_quick_office_selects_existing_project(self):
         state = {"step": "project", "nonce": "abc"}
         update = {"callback_query": {"id": "1", "from": {"id": 10}, "message": {"chat": {"id": 10, "type": "private"}}, "data": "abc:office"}}

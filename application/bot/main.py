@@ -10,8 +10,11 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from calendar import monthrange
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from shared.audit import engine
@@ -117,13 +120,46 @@ def object_menu(uid, state, archived=False, page=0, search=""):
     send(uid, f"{title}:" + ("\nОб’єктів не знайдено." if not projects_list else ""), buttons)
 
 
-def object_detail(uid, state, project_id):
+MONTH_NAMES = ("січень", "лютий", "березень", "квітень", "травень", "червень",
+               "липень", "серпень", "вересень", "жовтень", "листопад", "грудень")
+
+
+def month_menu(uid, state, page=0, today=None):
+    today = today or datetime.now(ZoneInfo("Europe/Kyiv")).date()
+    page = max(0, min(page, 99))
+    month_index = today.year * 12 + today.month - 1
+    buttons = []
+    for row in range(6):
+        choices = []
+        for col in range(2):
+            index = month_index - page * 12 - row * 2 - col
+            year, month0 = divmod(index, 12)
+            month = month0 + 1
+            choices.append(button(f"{MONTH_NAMES[month0].capitalize()} {year}", f"om{year:04d}{month:02d}", state))
+        buttons.append(choices)
+    nav = []
+    if page > 0: nav.append(button("⬅️ Новіші", f"omp{page-1}", state))
+    if page < 99: nav.append(button("Старіші ➡️", f"omp{page+1}", state))
+    if nav: buttons.append(nav)
+    buttons.append([button("За весь час", "oall", state), button("⬅️ До об’єкта", "omback", state)])
+    state.update(step="object_months", month_page=page)
+    save(uid, state)
+    send(uid, "Оберіть місяць:", buttons)
+
+
+def object_detail(uid, state, project_id, period=None):
     found = rows("SELECT id,name,is_archived,normalized_name FROM projects WHERE id=:id", id=project_id)
     if not found:
         send(uid, "Об’єкт більше не існує.")
         object_menu(uid, state, state.get("object_archived", False)); return
     project = found[0]
-    summaries = list_project_summaries(include_archived=True)
+    filters = {"include_archived": True}
+    period_label = "за весь час"
+    if period:
+        year, month = period
+        filters.update(date_from=date(year, month, 1), date_to=date(year, month, monthrange(year, month)[1]))
+        period_label = f"за {MONTH_NAMES[month-1]} {year}"
+    summaries = list_project_summaries(**filters)
     summary_data = next((item for item in summaries if item["project_id"] == project_id), None)
     totals = []
     if summary_data:
@@ -137,13 +173,16 @@ def object_detail(uid, state, project_id):
     state.update(step="object_detail", object_id=project_id)
     save(uid, state)
     buttons = []
+    buttons.append([button("📅 Обрати місяць", "omonths", state)])
+    if period:
+        buttons.append([button("За весь час", "oall", state)])
     if project["normalized_name"] != "загальні":
         buttons.append([button("♻️ Відновити" if project["is_archived"] else "📦 Архівувати", "oask", state)])
     buttons.append([button("⬅️ До списку", "olist", state)])
     status = "архівний" if project["is_archived"] else "активний"
-    send(uid, f"📍 {project['name']}\nСтатус: {status}\nПідтверджені витрати: {', '.join(totals) if totals else 'немає'}\n"
+    send(uid, f"📍 {project['name']}\nСтатус: {status}\nПеріод: {period_label}\nПідтверджені витрати: {', '.join(totals) if totals else 'немає'}\n"
               f"Підтверджених чеків: {count}\n\nВраховано оплачені та з неперевіреною оплатою. "
-              "Нові чеки з’являться після імпорту та обробки.", buttons)
+              "Дата — з чека, а якщо її немає — дата повідомлення. Нові чеки з’являться після імпорту та обробки.", buttons)
 
 
 def change_object_archive(uid, project_id, archived):
@@ -286,6 +325,15 @@ def handle(update):
             object_menu(uid, state, state.get("object_archived", False), int(action[2:]), state.get("object_search", ""))
         elif step == "object_list" and action.startswith("obj") and action[3:].isdigit():
             object_detail(uid, state, int(action[3:]))
+        elif step == "object_detail" and action == "omonths": month_menu(uid, state)
+        elif step == "object_months" and action.startswith("omp") and action[3:].isdigit():
+            month_menu(uid, state, int(action[3:]))
+        elif step == "object_months" and re.fullmatch(r"om\d{6}", action):
+            year, month = int(action[2:6]), int(action[6:8])
+            if 1 <= year <= 9999 and 1 <= month <= 12:
+                object_detail(uid, state, state["object_id"], (year, month))
+        elif step in ("object_months", "object_detail") and action in ("oall", "omback"):
+            object_detail(uid, state, state["object_id"])
         elif step in ("object_detail", "object_confirm") and action == "olist":
             object_menu(uid, state, state.get("object_archived", False), state.get("object_page", 0), state.get("object_search", ""))
         elif step == "object_detail" and action == "oask":
@@ -360,12 +408,12 @@ def handle(update):
             reply_markup={"keyboard": [[{"text": "📷 Додати витрату"}, {"text": "📁 Мої об’єкти"}]], "resize_keyboard": True,
                           "is_persistent": True}); return
     if body == "📷 Додати витрату":
-        if state and state.get("step") not in ("published", "home", "object_list", "object_detail", "object_confirm", "object_search"):
+        if state and state.get("step") not in ("published", "home", "object_list", "object_detail", "object_confirm", "object_search", "object_months"):
             send(uid, "Спочатку завершіть поточну заявку або натисніть /cancel."); return
         save(uid, {"step": "home", "nonce": secrets.token_hex(4)})
         send(uid, "Надішліть або перешліть фото чеків чи текст витрати."); return
     if body in ("/objects", "📁 Мої об’єкти"):
-        if state and state.get("step") not in ("published", "home", "object_list", "object_detail", "object_confirm", "object_search"):
+        if state and state.get("step") not in ("published", "home", "object_list", "object_detail", "object_confirm", "object_search", "object_months"):
             send(uid, "Спочатку завершіть поточну заявку або натисніть /cancel."); return
         state = {"nonce": secrets.token_hex(4)}; object_menu(uid, state); return
     step = state.get("step")
