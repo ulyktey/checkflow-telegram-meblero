@@ -137,6 +137,7 @@ const errorMessages: Record<string, string> = {
   extraction_not_found: "Для цього чека ще немає попереднього результату розпізнавання.",
   duplicate_not_reprocessable: "Точний дублікат зображення не можна обробити повторно.",
   project_not_found: "Проєкт не знайдено.", duplicate_target_required: "Оберіть чек, з яким пов’язаний дублікат.",
+  project_name_collision: "Проєкт із такою назвою вже існує.", invalid_project_name: "Введіть назву проєкту довжиною до 120 символів.",
   project_required: "Оберіть проєкт або перевірте назву нового проєкту.",
   invalid_client_payment_amount: "Сума надходження має бути більшою за нуль.",
 };
@@ -219,6 +220,8 @@ function App() {
   const [textReceiptAssignments, setTextReceiptAssignments] = React.useState<Record<number, string>>({});
   const [clientPaymentAssignments, setClientPaymentAssignments] = React.useState<Record<number, string>>({});
   const [showProjectCreate, setShowProjectCreate] = React.useState(false);
+  const [renamingProjectId, setRenamingProjectId] = React.useState<number | null>(null);
+  const [renamingProjectName, setRenamingProjectName] = React.useState("");
   const [projectReceipts, setProjectReceipts] = React.useState<ProjectReceipt[]>([]);
   const [projectLoading, setProjectLoading] = React.useState(false);
   const [projectReviewModal, setProjectReviewModal] = React.useState(false);
@@ -1165,7 +1168,13 @@ function App() {
           const receivedUAH = summary.received_from_client_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.total), 0);
           const paymentCount = summary.received_from_client_by_currency.reduce((total, item) => total + item.payment_count, 0);
           return <article className={`project-summary-card${selectedProjectId === summary.project_id ? " is-expanded" : ""}`} key={summary.project_id}>
-          <div className="project-summary-title"><h3>{summary.project_name}</h3><small>Створено: {summary.created_at ? localDate(summary.created_at) : "дата невідома"}</small></div>
+          <div className="project-summary-title">
+            {renamingProjectId === summary.project_id ? <form className="project-rename" onSubmit={(event) => { event.preventDefault(); void act(async () => { await api(`/api/v1/projects/${summary.project_id}`, { method: "PATCH", body: JSON.stringify({ name: renamingProjectName.trim() }) }, csrfToken); setRenamingProjectId(null); await Promise.all([refreshProjectData(), refreshProjectSummaries()]); setMessage("Назву проєкту змінено."); }); }}>
+              <label htmlFor={`project-name-${summary.project_id}`}>Назва проєкту</label>
+              <div><input id={`project-name-${summary.project_id}`} value={renamingProjectName} onChange={(event) => setRenamingProjectName(event.target.value)} maxLength={120} autoFocus /><button className="button button-primary" type="submit" disabled={busy || !renamingProjectName.trim()}>Зберегти</button><button className="button button-secondary" type="button" disabled={busy} onClick={() => setRenamingProjectId(null)}>Скасувати</button></div>
+            </form> : <div className="project-title-row"><h3>{summary.project_name}</h3><button className="project-rename-button" type="button" disabled={busy} aria-label={`Редагувати назву проєкту ${summary.project_name}`} onClick={() => { setRenamingProjectId(summary.project_id); setRenamingProjectName(summary.project_name); }}>Редагувати</button></div>}
+            <small>Створено: {summary.created_at ? localDate(summary.created_at) : "дата невідома"}</small>
+          </div>
           <button className="project-summary-open" type="button" aria-expanded={selectedProjectId === summary.project_id} onClick={() => void openProject(summary.project_id)}><strong>{quantity(receiptsCount, "чек", "чеки", "чеків")}</strong>{paymentCount > 0 && <strong>{paymentCount} {quantity(paymentCount, "надходження", "надходження", "надходжень")}</strong>}<span>Витрати: {formatUAH(totalUAH)}</span>{receivedUAH > 0 && <span>Отримано від клієнта: {formatUAH(receivedUAH)}</span>}<small>{selectedProjectId === summary.project_id ? "Згорнути записи ↑" : "Переглянути записи ↓"}</small></button>
           {summary.amount_check_count > 0 && <div className="project-review-warning" role="status"><span>⚠ {quantity(summary.amount_check_count, "чек потребує перевірки суми", "чеки потребують перевірки суми", "чеків потребують перевірки суми")}</span><button type="button" onClick={() => { if (selectedProjectId !== summary.project_id) void openProject(summary.project_id); }}>Переглянути</button></div>}
           {selectedProjectId === summary.project_id && <div className="project-accordion" aria-label={`Чеки та надходження проєкту ${summary.project_name}`}>
