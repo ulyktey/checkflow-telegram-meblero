@@ -32,6 +32,17 @@ The VPS does not need a checkout of the application source. A typical persistent
 
 The container images in GHCR contain the application code. Host Nginx configuration and its TLS certificate remain under `/etc/nginx/` and are provisioned separately; normal application pushes do not replace them.
 
+### Optional Telegram intake bot
+
+The workflow also publishes a bot image. To enable it on the VPS, configure
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_CHANNEL_ID`, and
+`TELEGRAM_BOT_ALLOWED_USER_IDS` in the server's protected `.env`, and set
+`COMPOSE_PROFILES=bot`. Add the bot to the destination channel with posting rights,
+and configure that channel as a monitored source in the existing application.
+The deploy script checks the bot's health when its profile is enabled. Only one
+process may poll a given bot token: stop the local test bot before enabling the
+production instance. Do not copy the local test channel ID to production.
+
 In repository settings, open **Secrets and variables → Actions** and add these repository variables and secrets:
 
 | Name | Type | Value |

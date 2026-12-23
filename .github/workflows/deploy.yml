@@ -55,6 +55,16 @@ jobs:
             ${{ steps.vars.outputs.image_prefix }}-worker:${{ github.sha }}
             ${{ steps.vars.outputs.image_prefix }}-worker:latest
 
+      - name: Build and push bot image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.bot
+          push: true
+          tags: |
+            ${{ steps.vars.outputs.image_prefix }}-bot:${{ github.sha }}
+            ${{ steps.vars.outputs.image_prefix }}-bot:latest
+
       - name: Build and push UI image
         uses: docker/build-push-action@v6
         with:

@@ -22,7 +22,7 @@ dependencies = [
 
 [tool.setuptools.packages.find]
 where = ["application"]
-include = ["app*", "worker*", "shared*"]
+include = ["app*", "worker*", "shared*", "bot*"]
 
 [tool.ruff]
 line-length = 100

@@ -768,7 +768,7 @@ def assign_media_project(media_id: int, project_id: int | None) -> None:
 def _assert_label_available(connection, normalized: str, exclude_project_id: int | None = None) -> None:
     row = connection.execute(
         text(
-            "SELECT 1 FROM projects WHERE normalized_name = :normalized AND (:exclude_id IS NULL OR id <> :exclude_id) LIMIT 1"
+            "SELECT 1 FROM projects WHERE normalized_name = :normalized AND (CAST(:exclude_id AS BIGINT) IS NULL OR id <> :exclude_id) LIMIT 1"
         ),
         {"normalized": normalized, "exclude_id": exclude_project_id},
     ).first()

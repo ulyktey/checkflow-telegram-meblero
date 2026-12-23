@@ -132,9 +132,13 @@ if ! IMAGE_TAG="$new_tag" docker compose up -d --no-build --remove-orphans; then
 fi
 
 healthy=false
+health_services=(db app worker ui)
+if IMAGE_TAG="$new_tag" docker compose config --services | grep -qx bot; then
+  health_services+=(bot)
+fi
 for attempt in $(seq 1 36); do
   healthy=true
-  for service in db app worker ui; do
+  for service in "${health_services[@]}"; do
     container_id=$(IMAGE_TAG="$new_tag" docker compose ps -q "$service")
     status="missing"
     if [[ -n "$container_id" ]]; then
