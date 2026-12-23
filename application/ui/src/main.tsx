@@ -239,6 +239,7 @@ function App() {
   const [projectSummaries, setProjectSummaries] = React.useState<ProjectSummary[]>([]);
   const [projectPage, setProjectPage] = React.useState(1);
   const [projectPageSize, setProjectPageSize] = React.useState(10);
+  const [projectSearch, setProjectSearch] = React.useState("");
   const [projectSortOrder, setProjectSortOrder] = React.useState<"newest" | "oldest" | "problems">("newest");
   const [reportProjectIds, setReportProjectIds] = React.useState<number[]>([]);
   const [reportFrom, setReportFrom] = React.useState("");
@@ -976,7 +977,10 @@ function App() {
   });
   const actionableReviewCount = reviewQueue.filter((receipt) => ["pending", "possible_duplicate"].includes(receipt.status)).length;
   const [projectProblemsOnly, setProjectProblemsOnly] = React.useState(false);
-  const sortedProjectSummaries = projectSummaries.filter((summary) => !projectProblemsOnly || summary.amount_check_count > 0).sort((left, right) => {
+  const sortedProjectSummaries = projectSummaries.filter((summary) =>
+    (!projectProblemsOnly || summary.amount_check_count > 0)
+    && summary.project_name.toLocaleLowerCase("uk-UA").includes(projectSearch.trim().toLocaleLowerCase("uk-UA"))
+  ).sort((left, right) => {
     if (projectSortOrder === "problems" && (left.amount_check_count > 0) !== (right.amount_check_count > 0)) return left.amount_check_count > 0 ? -1 : 1;
     const order = (left.created_at ?? "").localeCompare(right.created_at ?? "") || left.project_id - right.project_id;
     return projectSortOrder === "oldest" ? order : -order;
@@ -1154,8 +1158,8 @@ function App() {
       </form>}
       <section className="project-totals-section">
         <div className="album-section-heading"><div><p className="eyebrow">Підсумок</p><h2>Витрати за проєктами</h2><p>У підсумок входять чеки з розпізнаною сумою. Валюта — гривня.</p></div><button className="button button-secondary" disabled={busy} onClick={() => refreshAction(refreshProjectSummaries)}>{busy ? "Оновлення…" : "Оновити"}</button></div>
-        <div className="project-list-controls"><label>Сортування<select value={projectSortOrder} onChange={(event) => { setProjectSortOrder(event.target.value as "newest" | "oldest" | "problems"); setProjectPage(1); }}><option value="newest">Спочатку нові</option><option value="oldest">Спочатку старі</option><option value="problems">Спочатку потребують перевірки</option></select></label><label>Статус чеків<select value={projectProblemsOnly ? "problems" : "all"} onChange={(event) => { setProjectProblemsOnly(event.target.value === "problems"); setProjectPage(1); }}><option value="all">Усі проєкти</option><option value="problems">Потребують перевірки суми</option></select></label><label>Проєктів на сторінці<select value={projectPageSize} onChange={(event) => { setProjectPageSize(Number(event.target.value)); setProjectPage(1); }}>{[10, 15, 20].map((size) => <option key={size} value={size}>{size}</option>)}</select></label></div>
-        {projectSummaries.length === 0 ? <div className="empty-callout">Ще немає проєктів із чеками чи надходженнями.</div> : sortedProjectSummaries.length === 0 ? <div className="empty-callout">Немає проєктів із чеками, що потребують перевірки суми.</div> : <div className="project-summary-grid">{visibleProjectSummaries.map((summary) => {
+        <div className="project-list-controls"><label className="project-search">Пошук проєкту<input type="search" placeholder="Назва проєкту" value={projectSearch} onChange={(event) => { setProjectSearch(event.target.value); setProjectPage(1); }} /></label><label>Сортування<select value={projectSortOrder} onChange={(event) => { setProjectSortOrder(event.target.value as "newest" | "oldest" | "problems"); setProjectPage(1); }}><option value="newest">Спочатку нові</option><option value="oldest">Спочатку старі</option><option value="problems">Спочатку потребують перевірки</option></select></label><label>Статус чеків<select value={projectProblemsOnly ? "problems" : "all"} onChange={(event) => { setProjectProblemsOnly(event.target.value === "problems"); setProjectPage(1); }}><option value="all">Усі проєкти</option><option value="problems">Потребують перевірки суми</option></select></label><label>Проєктів на сторінці<select value={projectPageSize} onChange={(event) => { setProjectPageSize(Number(event.target.value)); setProjectPage(1); }}>{[10, 15, 20].map((size) => <option key={size} value={size}>{size}</option>)}</select></label></div>
+        {projectSummaries.length === 0 ? <div className="empty-callout">Ще немає проєктів із чеками чи надходженнями.</div> : sortedProjectSummaries.length === 0 ? <div className="empty-callout">За вибраними умовами проєктів не знайдено.</div> : <div className="project-summary-grid">{visibleProjectSummaries.map((summary) => {
           const receiptsCount = Object.values(summary.counts).reduce((total, count) => total + count, 0);
           const totalUAH = summary.totals_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.confirmed_paid) + Number(item.payment_unverified), 0);
           const receivedUAH = summary.received_from_client_by_currency.filter((item) => item.currency === "UAH").reduce((total, item) => total + Number(item.total), 0);
@@ -1183,7 +1187,7 @@ function App() {
               return <article className="project-receipt-row" key={receiptKey}>
                 <div className="project-receipt-copy">
                   <strong>{title}</strong>
-                  {receipt.labels.length > 0 && <span>Лейбли: {receipt.labels.join(", ")}</span>}
+                  {receipt.labels.length > 0 && <div className="receipt-labels" aria-label="Лейбли чека">{receipt.labels.map((label, labelIndex) => <span className="receipt-label" key={`${label}-${labelIndex}`}>{label}</span>)}</div>}
                   {isClientPayment ? <span className="state-tag good">Надходження підтверджено</span> : <span className={`state-tag ${receipt.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(receipt.status, receipt.extraction_status, receipt.payable_total, receipt.currency)}</span>}
                   <small>{isClientPayment ? "Дата надходження" : "Дата на чеку"}: {receipt.receipt_date ?? "не визначена"}</small>
                   {!isClientPayment && receipt.receipt_breakdown.length > 1 && <div className="project-subreceipts"><strong>Підчеки цього чека ({receipt.receipt_breakdown.length})</strong>{receipt.receipt_breakdown.map((subreceipt, subIndex) => <span key={subIndex}>Підчек {subIndex + 1}: {subreceipt.payable_total ? `${subreceipt.currency ?? receipt.currency ?? "UAH"} ${subreceipt.payable_total}` : subreceipt.amount_candidate ? `потрібно перевірити суму ${subreceipt.amount_candidate}` : "суму не визначено"}</span>)}</div>}
