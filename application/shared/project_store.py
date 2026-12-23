@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from shared.audit import engine
 from shared.config import settings
+from shared.text_project_match import extract_labels, project_name_without_labels
 
 logger = logging.getLogger("receipt_inbox.projects")
 
@@ -47,7 +48,7 @@ def resolve_album_project(connection, album_id: int) -> None:
     ).mappings().one()
     if album["association_status"] == "resolved" and album["label_candidate"]:
         try:
-            _, normalized_label = _validated_name(album["label_candidate"])
+            _, normalized_label = _validated_name(project_name_without_labels(album["label_candidate"]))
         except ProjectStoreError:
             normalized_label = None
         if normalized_label and connection.execute(
@@ -69,7 +70,7 @@ def resolve_album_project(connection, album_id: int) -> None:
         return
 
     try:
-        name, normalized = _validated_name(album["label_candidate"])
+        name, normalized = _validated_name(project_name_without_labels(album["label_candidate"]))
     except ProjectStoreError:
         # Keep an oversized caption visible in context, but do not fail or block polling.
         return
@@ -156,6 +157,7 @@ def list_project_receipts(
     date_from: date | None = None,
     date_to: date | None = None,
     date_basis: str = "message",
+    label: str | None = None,
 ) -> list[dict[str, Any]]:
     with engine.connect() as connection:
         if not connection.execute(text("SELECT 1 FROM projects WHERE id = :id"), {"id": project_id}).first():
@@ -184,10 +186,14 @@ def list_project_receipts(
                               media.download_state, job.status AS job_status, extraction.extraction_model,
                               extraction.receipt_breakdown,
                               COALESCE(review.project_id, media.project_id) AS project_id,
-                              message.text AS source_text
+                              message.text AS source_text,
+                              concat_ws(' ', message.text, album.label_candidate, project.name) AS label_context,
+                              media.receipt_labels
                        FROM media_files media
                        JOIN telegram_messages message ON message.id = media.telegram_message_id
                        LEFT JOIN receipt_reviews review ON review.media_file_id = media.id
+                       LEFT JOIN telegram_albums album ON album.id = message.album_id
+                       JOIN projects project ON project.id = COALESCE(review.project_id, media.project_id)
                        LEFT JOIN LATERAL (
                            SELECT candidate.receipt_date, candidate.payable_total, candidate.currency,
                                   candidate.payment_mark, candidate.model AS extraction_model,
@@ -207,12 +213,19 @@ def list_project_receipts(
                               receipt.payment_mark, 'none'::TEXT AS download_state,
                               'completed'::TEXT AS job_status, NULL::TEXT AS extraction_model,
                               '[]'::JSONB AS receipt_breakdown,
-                              receipt.project_id, message.text AS source_text
+                              receipt.project_id, message.text AS source_text,
+                              concat_ws(' ', message.text, project.name) AS label_context, receipt.receipt_labels
                        FROM text_receipts receipt
                        JOIN telegram_messages message ON message.id = receipt.telegram_message_row_id
+                       JOIN projects project ON project.id = receipt.project_id
                        WHERE receipt.project_id = :project_id
                    ) receipts
-                   WHERE (CAST(:date_from AS DATE) IS NULL OR
+                   WHERE (CAST(:label AS TEXT) IS NULL OR EXISTS (
+                          SELECT 1 FROM unnest(receipt_labels) AS stored_label
+                          WHERE lower(btrim(stored_label)) = lower(btrim(CAST(:label AS TEXT)))) OR EXISTS (
+                          SELECT 1 FROM regexp_matches(label_context, '\\(([^()]*)\\)', 'g') AS found
+                          WHERE lower(btrim(found[1])) = lower(btrim(CAST(:label AS TEXT)))))
+                     AND (CAST(:date_from AS DATE) IS NULL OR
                           CASE WHEN :date_basis = 'receipt' THEN receipt_date
                                ELSE (sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END >= CAST(:date_from AS DATE))
                      AND (CAST(:date_to AS DATE) IS NULL OR
@@ -220,7 +233,7 @@ def list_project_receipts(
                                ELSE (sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END <= CAST(:date_to AS DATE))
                    ORDER BY sent_at DESC, sort_id DESC LIMIT :fetch_limit OFFSET 0"""
             ),
-            {"project_id": project_id, "date_from": date_from, "date_to": date_to, "date_basis": date_basis,
+            {"project_id": project_id, "date_from": date_from, "date_to": date_to, "date_basis": date_basis, "label": label or None,
              "fetch_limit": max(1, min(limit, 501) + max(0, offset))},
         ).mappings().all()
         payment_rows = connection.execute(
@@ -232,10 +245,17 @@ def list_project_receipts(
                           payment.currency, payment.status, NULL::TEXT AS payment_mark,
                           'none'::TEXT AS download_state, 'completed'::TEXT AS job_status,
                           NULL::TEXT AS extraction_model, '[]'::JSONB AS receipt_breakdown,
-                          payment.project_id, message.text AS source_text
+                          payment.project_id, message.text AS source_text,
+                          concat_ws(' ', message.text, project.name) AS label_context, payment.receipt_labels
                    FROM client_payments payment
                    JOIN telegram_messages message ON message.id = payment.telegram_message_row_id
+                   JOIN projects project ON project.id = payment.project_id
                    WHERE payment.project_id = :project_id
+                     AND (CAST(:label AS TEXT) IS NULL OR EXISTS (
+                          SELECT 1 FROM unnest(payment.receipt_labels) AS stored_label
+                          WHERE lower(btrim(stored_label)) = lower(btrim(CAST(:label AS TEXT)))) OR EXISTS (
+                          SELECT 1 FROM regexp_matches(concat_ws(' ', message.text, project.name), '\\(([^()]*)\\)', 'g') AS found
+                          WHERE lower(btrim(found[1])) = lower(btrim(CAST(:label AS TEXT)))))
                      AND (CAST(:date_from AS DATE) IS NULL OR
                           CASE WHEN :date_basis = 'receipt' THEN payment.payment_date
                                ELSE (message.sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END >= CAST(:date_from AS DATE))
@@ -243,7 +263,7 @@ def list_project_receipts(
                           CASE WHEN :date_basis = 'receipt' THEN payment.payment_date
                                ELSE (message.sent_at AT TIME ZONE 'Europe/Kyiv')::DATE END <= CAST(:date_to AS DATE))
                    ORDER BY message.sent_at DESC, payment.id DESC LIMIT :fetch_limit"""),
-            {"project_id": project_id, "date_from": date_from, "date_to": date_to, "date_basis": date_basis,
+            {"project_id": project_id, "date_from": date_from, "date_to": date_to, "date_basis": date_basis, "label": label or None,
              "fetch_limit": max(1, min(limit, 501) + max(0, offset))},
         ).mappings().all()
         rows = sorted([*rows, *payment_rows], key=lambda row: (row["sent_at"], row["sort_id"]), reverse=True)
@@ -265,7 +285,8 @@ def list_project_receipts(
          "extraction_status": row["job_status"] if row["job_status"] in {"queued", "processing", "retry_wait"}
              else ("extracted" if row["source_type"] == "image" and row["extraction_model"] else
                    ("extracted" if row["source_type"] == "text" else row["job_status"] or row["download_state"])),
-         "receipt_breakdown": row["receipt_breakdown"] or []}
+         "receipt_breakdown": row["receipt_breakdown"] or [],
+         "labels": extract_labels(" ".join(f"({label})" for label in row["receipt_labels"]) + " " + (row["label_context"] or ""))}
         for row in rows
     ]
 

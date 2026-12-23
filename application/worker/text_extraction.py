@@ -44,6 +44,13 @@ Extract an amount only when the message explicitly gives one. Treat amounts as U
 without "грн" when it appears with a project label. The amount may come before or after the project label.
 For example, "3000 загальні" explicitly means amount 3000 UAH and project "загальні"; classify it as an
 expense even if it has no verb such as "витратив" or currency suffix. "Загальні" is a valid project name.
+For "270 Міша Декоративка", extract amount "270" and project "Міша Декоративка".
+For "10000 Міша Декоративка) (стільниця Салдан)", extract amount "10000" and project
+"Міша Декоративка"; the parenthesized text is an additional description, not part of the project name.
+For "400 христина інстаграм", extract amount "400" and project "христина інстаграм".
+Treat these compact reports as expenses with high confidence when the amount and project are explicit.
+Parenthesized phrases are receipt labels, never part of the project name. For example,
+"300 Загальні (реклама) (інстаграм)" has project "Загальні" and labels "реклама" and "інстаграм".
 Extract a project label only
 when the message explicitly names it. Return the exact source substring as project_evidence, and project_label
 must be that phrase with only surrounding whitespace removed. Return amount_evidence as an exact substring

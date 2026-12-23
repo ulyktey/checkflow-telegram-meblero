@@ -28,7 +28,7 @@ type ReceiptAlbum = {
 };
 type Project = { id: number; name: string; created_from: string; created_at: string; receipt_count: number; is_archived: boolean };
 type ProjectSubreceipt = { receipt_date: string | null; amount_candidate: string | null; amount_role: string; amount_confidence: string; payable_total: string | null; currency: string | null; evidence_text: string };
-type ProjectReceipt = { media_id: number | null; text_receipt_id: number | null; client_payment_id: number | null; payment_kind: "advance" | "client_payment" | null; source_type: "image" | "text" | "client_payment"; source_text: string | null; message_id: number; sent_at: string; sender_id: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string; receipt_breakdown: ProjectSubreceipt[] };
+type ProjectReceipt = { labels: string[]; media_id: number | null; text_receipt_id: number | null; client_payment_id: number | null; payment_kind: "advance" | "client_payment" | null; source_type: "image" | "text" | "client_payment"; source_text: string | null; message_id: number; sent_at: string; sender_id: string | null; receipt_date: string | null; payable_total: string | null; currency: string | null; status: string; payment_mark: string | null; download_state: string; extraction_status: string; receipt_breakdown: ProjectSubreceipt[] };
 type AppView = "settings" | "inbox" | "projects" | "review" | "export" | "reports";
 type ProjectSummary = {
   project_id: number; project_name: string; created_at: string | null; amount_check_count: number;
@@ -227,7 +227,8 @@ function App() {
   const [projectReceiptDateFrom, setProjectReceiptDateFrom] = React.useState("");
   const [projectReceiptDateTo, setProjectReceiptDateTo] = React.useState("");
   const [projectReceiptDateBasis, setProjectReceiptDateBasis] = React.useState<"message" | "receipt">("message");
-  const projectReceiptFiltersRef = React.useRef({ dateFrom: "", dateTo: "", dateBasis: "message" as "message" | "receipt" });
+  const [projectReceiptLabel, setProjectReceiptLabel] = React.useState("");
+  const projectReceiptFiltersRef = React.useRef({ dateFrom: "", dateTo: "", dateBasis: "message" as "message" | "receipt", label: "" });
   const [reviewSearch, setReviewSearch] = React.useState("");
   const [reviewStatusFilter, setReviewStatusFilter] = React.useState("actionable");
   const [reviewDateFrom, setReviewDateFrom] = React.useState("");
@@ -752,7 +753,8 @@ function App() {
     setProjectReceiptDateFrom("");
     setProjectReceiptDateTo("");
     setProjectReceiptDateBasis("message");
-    projectReceiptFiltersRef.current = { dateFrom: "", dateTo: "", dateBasis: "message" };
+    setProjectReceiptLabel("");
+    projectReceiptFiltersRef.current = { dateFrom: "", dateTo: "", dateBasis: "message", label: "" };
     setProjectLoading(true);
     try {
       const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${projectId}/receipts?limit=100`);
@@ -771,6 +773,7 @@ function App() {
     const params = new URLSearchParams({ limit: "100", date_basis: filters.dateBasis });
     if (filters.dateFrom) params.set("date_from", filters.dateFrom);
     if (filters.dateTo) params.set("date_to", filters.dateTo);
+    if (filters.label) params.set("label", filters.label);
     const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${selectedProjectId}/receipts?${params}`);
     setProjectReceipts(result.receipts);
     setProjectHasMore(result.pagination.has_more);
@@ -782,7 +785,7 @@ function App() {
       setError(errorMessages.invalid_date_range);
       return;
     }
-    projectReceiptFiltersRef.current = { dateFrom: projectReceiptDateFrom, dateTo: projectReceiptDateTo, dateBasis: projectReceiptDateBasis };
+    projectReceiptFiltersRef.current = { dateFrom: projectReceiptDateFrom, dateTo: projectReceiptDateTo, dateBasis: projectReceiptDateBasis, label: projectReceiptLabel.trim() };
     setProjectReceipts([]);
     void act(refreshSelectedProjectReceipts);
   }
@@ -791,7 +794,8 @@ function App() {
     setProjectReceiptDateFrom("");
     setProjectReceiptDateTo("");
     setProjectReceiptDateBasis("message");
-    projectReceiptFiltersRef.current = { dateFrom: "", dateTo: "", dateBasis: "message" };
+    setProjectReceiptLabel("");
+    projectReceiptFiltersRef.current = { dateFrom: "", dateTo: "", dateBasis: "message", label: "" };
     setProjectReceipts([]);
     void act(refreshSelectedProjectReceipts);
   }
@@ -866,6 +870,7 @@ function App() {
       const params = new URLSearchParams({ limit: "100", offset: String(projectReceipts.length), date_basis: filters.dateBasis });
       if (filters.dateFrom) params.set("date_from", filters.dateFrom);
       if (filters.dateTo) params.set("date_to", filters.dateTo);
+      if (filters.label) params.set("label", filters.label);
       const result = await api<{ receipts: ProjectReceipt[]; pagination: { has_more: boolean } }>(`/api/v1/projects/${selectedProjectId}/receipts?${params}`);
       setProjectReceipts((current) => [...current, ...result.receipts]);
       setProjectHasMore(result.pagination.has_more);
@@ -1165,10 +1170,11 @@ function App() {
               <label>Фільтрувати за<select value={projectReceiptDateBasis} onChange={(event) => setProjectReceiptDateBasis(event.target.value as "message" | "receipt")}><option value="message">Датою повідомлення</option><option value="receipt">Датою на чеку</option></select></label>
               <label>Від<input type="date" lang="uk-UA" value={projectReceiptDateFrom} onChange={(event) => setProjectReceiptDateFrom(event.target.value)} /></label>
               <label>До<input type="date" lang="uk-UA" value={projectReceiptDateTo} onChange={(event) => setProjectReceiptDateTo(event.target.value)} /></label>
+              <label>Лейбл<input type="text" value={projectReceiptLabel} onChange={(event) => setProjectReceiptLabel(event.target.value)} placeholder="Наприклад, реклама" maxLength={120} /></label>
               <div className="action-row"><button className="button button-primary" disabled={busy || projectLoading}>Застосувати</button><button className="button button-secondary" type="button" disabled={busy || projectLoading} onClick={clearProjectReceiptFilters}>Очистити</button></div>
               <small>{projectReceiptDateBasis === "message" ? "Використовується дата публікації повідомлення в Telegram." : "Використовується дата, розпізнана на чеку або виправлена вручну."}</small>
             </form>
-            {projectLoading ? <div className="loading-callout" role="status"><span className="loading-indicator" /> Завантаження записів…</div> : projectReceipts.length === 0 ? <div className="empty-callout">{projectReceiptFiltersRef.current.dateFrom || projectReceiptFiltersRef.current.dateTo ? "За вибраним діапазоном записів немає." : "У цьому проєкті ще немає чеків або надходжень."}</div> : <div className="project-receipt-list">{projectReceipts.map((receipt, index) => {
+            {projectLoading ? <div className="loading-callout" role="status"><span className="loading-indicator" /> Завантаження записів…</div> : projectReceipts.length === 0 ? <div className="empty-callout">{projectReceiptFiltersRef.current.dateFrom || projectReceiptFiltersRef.current.dateTo || projectReceiptFiltersRef.current.label ? "За вибраними фільтрами записів немає." : "У цьому проєкті ще немає чеків або надходжень."}</div> : <div className="project-receipt-list">{projectReceipts.map((receipt, index) => {
               const isClientPayment = receipt.source_type === "client_payment";
               const title = isClientPayment
                 ? `${receipt.payment_kind === "advance" ? "Отримано від клієнта · аванс" : "Отримано від клієнта"} · ${formatUAH(receipt.payable_total ?? "0")}`
@@ -1177,6 +1183,7 @@ function App() {
               return <article className="project-receipt-row" key={receiptKey}>
                 <div className="project-receipt-copy">
                   <strong>{title}</strong>
+                  {receipt.labels.length > 0 && <span>Лейбли: {receipt.labels.join(", ")}</span>}
                   {isClientPayment ? <span className="state-tag good">Надходження підтверджено</span> : <span className={`state-tag ${receipt.status === "confirmed" ? "good" : ""}`}>{reviewStateLabel(receipt.status, receipt.extraction_status, receipt.payable_total, receipt.currency)}</span>}
                   <small>{isClientPayment ? "Дата надходження" : "Дата на чеку"}: {receipt.receipt_date ?? "не визначена"}</small>
                   {!isClientPayment && receipt.receipt_breakdown.length > 1 && <div className="project-subreceipts"><strong>Підчеки цього чека ({receipt.receipt_breakdown.length})</strong>{receipt.receipt_breakdown.map((subreceipt, subIndex) => <span key={subIndex}>Підчек {subIndex + 1}: {subreceipt.payable_total ? `${subreceipt.currency ?? receipt.currency ?? "UAH"} ${subreceipt.payable_total}` : subreceipt.amount_candidate ? `потрібно перевірити суму ${subreceipt.amount_candidate}` : "суму не визначено"}</span>)}</div>}

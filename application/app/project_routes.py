@@ -99,6 +99,7 @@ async def project_receipts(
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
     date_basis: str = Query(default="message"),
+    label: str | None = Query(default=None, max_length=120),
 ) -> Any:
     if date_from and date_to and date_from > date_to:
         return JSONResponse(status_code=422, content={"code": "invalid_date_range", "message": "Start date must be on or before end date."})
@@ -106,7 +107,7 @@ async def project_receipts(
         return JSONResponse(status_code=422, content={"code": "invalid_date_basis", "message": "Choose message or receipt date."})
     try:
         receipts = await run_in_threadpool(
-            list_project_receipts, project_id, limit + 1, offset, date_from, date_to, date_basis,
+            list_project_receipts, project_id, limit + 1, offset, date_from, date_to, date_basis, label,
         )
         has_more = len(receipts) > limit
         return {"schema_version": "1", "receipts": receipts[:limit],

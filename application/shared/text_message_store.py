@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from shared.audit import engine
 from shared.project_store import normalize_project_label
+from shared.text_project_match import match_amount_first_project, project_name_without_labels
 
 
 def claim_due_text_messages(limit: int = 3) -> list[dict[str, Any]]:
@@ -78,9 +79,18 @@ def save_text_analysis(message_id: int, output: dict[str, Any], model: str) -> b
         amount_evidence = output["amount_evidence"]
         project_evidence = output["project_evidence"]
         client_payment_kind = output.get("client_payment_kind")
+        # A literal existing project immediately after the amount is unambiguous even
+        # when the model omitted the project or returned only medium confidence.
+        if classification == "expense" and confidence in {"high", "medium"} and amount:
+            projects = connection.execute(text("SELECT id, name, is_archived FROM projects")).mappings().all()
+            matched = match_amount_first_project(message["text"], amount, projects)
+            if matched:
+                project_label, project_evidence, amount_evidence = matched
+                confidence = "high"
         evidence_is_literal = bool(
             confidence == "high" and amount is not None and amount > 0
             and _amount_evidence_matches(amount, amount_evidence)
+            and _evidence_matches(message["text"], amount_evidence)
             and project_label and _evidence_matches(message["text"], project_evidence)
             and normalize_project_label(project_label) == normalize_project_label(project_evidence)
         )
@@ -105,7 +115,7 @@ def save_text_analysis(message_id: int, output: dict[str, Any], model: str) -> b
         )
 
         if auto_add_expense or auto_add_client_payment:
-            project_id = _find_or_create_project(connection, project_label)
+            project_id = _find_or_create_project(connection, project_name_without_labels(project_label))
             if project_id is not None:
                 if auto_add_expense:
                     connection.execute(
@@ -252,6 +262,7 @@ def _find_or_create_project(connection, label: str) -> int | None:
 
 def _evidence_matches(source: str, evidence: str | None) -> bool:
     return bool(evidence and evidence.strip() and evidence.strip().casefold() in source.casefold())
+
 
 
 def _amount_evidence_matches(amount: Decimal, evidence: str | None) -> bool:
