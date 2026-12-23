@@ -24,6 +24,17 @@ with patch.dict(sys.modules, {"sqlalchemy": sqlalchemy, "shared": shared, "share
 
 
 class BotIntakeTests(unittest.TestCase):
+    def test_quick_office_selects_existing_project(self):
+        state = {"step": "project", "nonce": "abc"}
+        update = {"callback_query": {"id": "1", "from": {"id": 10}, "message": {"chat": {"id": 10, "type": "private"}}, "data": "abc:office"}}
+        with patch.object(bot, "ALLOWED", {10}), patch.object(bot, "load", return_value=state), \
+             patch.object(bot, "api"), patch.object(bot, "rows", return_value=[{"id": 5, "name": "Офіс"}]) as query, \
+             patch.object(bot, "labels") as labels:
+            bot.handle(update)
+        self.assertEqual(query.call_args.kwargs["name"], "офіс")
+        self.assertEqual(state["project_id"], 5)
+        labels.assert_called_once()
+
     def test_archived_project_displays_same_confirmed_totals_as_application(self):
         project = {"id": 7, "name": "Об’єкт 7", "is_archived": True, "normalized_name": "об’єкт 7"}
         summary = {"project_id": 7, "totals_by_currency": [{"currency": "UAH", "confirmed_paid": "120.10", "payment_unverified": "5.90"}],
@@ -106,8 +117,9 @@ class BotIntakeTests(unittest.TestCase):
         state = {"nonce": "abc"}
         with patch.object(bot, "rows", return_value=[]) as query, patch.object(bot, "save"), patch.object(bot, "send") as send:
             bot.projects(10, state)
-        self.assertIn("normalized_name <> 'загальні'", query.call_args.args[0])
+        self.assertIn("normalized_name NOT IN ('загальні', 'офіс')", query.call_args.args[0])
         self.assertEqual(str(send.call_args).count("Загальні витрати"), 1)
+        self.assertEqual(str(send.call_args).count("🏢 Офіс"), 1)
 
     def test_photo_counter_reuses_message_and_keeps_buttons(self):
         state = {"nonce": "abcdef", "photos": ["a"]}

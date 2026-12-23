@@ -171,7 +171,7 @@ def change_object_archive(uid, project_id, archived):
 
 def projects(uid, state, page=0, search=""):
     projects_list = rows("""SELECT id,name FROM projects WHERE NOT is_archived
-                            AND normalized_name <> 'загальні' AND name ILIKE :query
+                            AND normalized_name NOT IN ('загальні', 'офіс') AND name ILIKE :query
                             ORDER BY name,id LIMIT 9 OFFSET :offset""", query=f"%{search}%", offset=page * 8)
     state.update(step="project", search=search, page=page)
     save(uid, state)
@@ -181,7 +181,8 @@ def projects(uid, state, page=0, search=""):
     if len(projects_list) > 8: nav.append(button("Далі ➡️", f"page{page+1}", state))
     if nav: buttons.append(nav)
     buttons += [[button("🔎 Пошук", "search", state), button("➕ Новий об’єкт", "new", state)],
-                [button("📁 Загальні витрати", "general", state)], [button("❌ Скасувати", "cancel", state)]]
+                [button("📁 Загальні витрати", "general", state), button("🏢 Офіс", "office", state)],
+                [button("❌ Скасувати", "cancel", state)]]
     send(uid, "Оберіть об’єкт:", buttons)
 
 
@@ -326,9 +327,13 @@ def handle(update):
             labels(uid, state)
         elif step == "confirm_project" and action == "choose_existing":
             projects(uid, state, search=state["proposed_project"])
-        elif step == "project" and (action == "general" or (action.startswith("p") and action[1:].isdigit())):
-            found = rows("SELECT id,name FROM projects WHERE NOT is_archived AND " + ("normalized_name='загальні'" if action == "general" else "id=:id"), id=int(action[1:]) if action != "general" else 0)
-            if not found: send(uid, "Активний об’єкт не знайдено. Оберіть інший."); projects(uid, state); return
+        elif step == "project" and (action in ("general", "office") or (action.startswith("p") and action[1:].isdigit())):
+            if action in ("general", "office"):
+                found = rows("SELECT id,name FROM projects WHERE NOT is_archived AND normalized_name=:name",
+                             name="загальні" if action == "general" else "офіс")
+            else:
+                found = rows("SELECT id,name FROM projects WHERE NOT is_archived AND id=:id", id=int(action[1:]))
+            if not found: send(uid, "Активний об’єкт не знайдено. Якщо його архівовано, спершу відновіть його в розділі «Мої об’єкти»."); projects(uid, state); return
             state.update(project_id=found[0]["id"], project_name=found[0]["name"], labels=[])
             labels(uid, state)
         elif step == "labels" and action.startswith("lp") and action[2:].isdigit(): labels(uid, state, int(action[2:]))
