@@ -157,6 +157,8 @@ def resolve_album_project(connection, album_id: int) -> None:
         return
     # Serialize a given normalized label across concurrent ingestion and reviewer writes.
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:label, 0))"), {"label": normalized})
+    if connection.execute(text("SELECT 1 FROM deleted_project_labels WHERE normalized_name = :label"), {"label": normalized}).first():
+        return
     match = connection.execute(
         text(
             "SELECT id FROM projects WHERE normalized_name = :normalized LIMIT 1"
@@ -381,6 +383,7 @@ def create_project(value: str) -> dict[str, Any]:
     with engine.begin() as connection:
         connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:label, 0))"), {"label": normalized})
         _assert_label_available(connection, normalized)
+        connection.execute(text("DELETE FROM deleted_project_labels WHERE normalized_name = :label"), {"label": normalized})
         row = connection.execute(
             text("INSERT INTO projects (name, normalized_name) VALUES (:name, :normalized) RETURNING id, name"),
             {"name": name, "normalized": normalized},
@@ -393,6 +396,7 @@ def rename_project(project_id: int, value: str) -> dict[str, Any]:
     with engine.begin() as connection:
         connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:label, 0))"), {"label": normalized})
         _assert_label_available(connection, normalized, exclude_project_id=project_id)
+        connection.execute(text("DELETE FROM deleted_project_labels WHERE normalized_name = :label"), {"label": normalized})
         row = connection.execute(
             text("UPDATE projects SET name = :name, normalized_name = :normalized, updated_at = now() WHERE id = :id RETURNING id, name"),
             {"id": project_id, "name": name, "normalized": normalized},
@@ -424,8 +428,17 @@ def delete_project(project_id: int) -> dict[str, Any]:
     deleted_client_payments = 0
     deleted_source_messages = 0
     with engine.begin() as connection:
-        if not connection.execute(text("SELECT 1 FROM projects WHERE id = :id FOR UPDATE"), {"id": project_id}).first():
+        project = connection.execute(text("SELECT normalized_name FROM projects WHERE id = :id"), {"id": project_id}).mappings().first()
+        if not project:
             raise ProjectStoreError("project_not_found", 404)
+        label = project["normalized_name"]
+        connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:label, 0))"), {"label": label})
+        project = connection.execute(text("SELECT normalized_name FROM projects WHERE id = :id FOR UPDATE"), {"id": project_id}).mappings().first()
+        if not project:
+            raise ProjectStoreError("project_not_found", 404)
+        if project["normalized_name"] != label:
+            raise ProjectStoreError("project_changed", 409)
+        connection.execute(text("INSERT INTO deleted_project_labels (normalized_name) VALUES (:label) ON CONFLICT (normalized_name) DO UPDATE SET deleted_at = now()"), {"label": project["normalized_name"]})
         media_rows = connection.execute(
             text("""SELECT media.id, media.storage_key
                    FROM media_files media
@@ -690,6 +703,7 @@ def assign_text_message_as_client_payment(
             if existing:
                 project_id = int(existing["id"])
             else:
+                connection.execute(text("DELETE FROM deleted_project_labels WHERE normalized_name = :label"), {"label": normalized})
                 project_id = int(connection.execute(
                     text("INSERT INTO projects (name, normalized_name, created_from) VALUES (:name, :label, 'telegram_text') RETURNING id"),
                     {"name": name, "label": normalized},

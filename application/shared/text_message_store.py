@@ -253,6 +253,8 @@ def _find_or_create_project(connection, label: str) -> int | None:
     ).mappings().first()
     if project:
         return None if project["is_archived"] else int(project["id"])
+    if connection.execute(text("SELECT 1 FROM deleted_project_labels WHERE normalized_name = :label"), {"label": normalized}).first():
+        return None
     created = connection.execute(
         text("INSERT INTO projects (name, normalized_name, created_from) VALUES (:name, :label, 'telegram_text') RETURNING id"),
         {"name": name, "label": normalized},
