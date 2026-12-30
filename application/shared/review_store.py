@@ -121,13 +121,15 @@ def get_receipt_detail(media_id: int) -> dict[str, Any]:
                           dup_match.similarity_score, dup_match.match_reasons, dup_match.status,
                           source.message_id AS matched_message_id, source.sent_at AS matched_sent_at,
                           COALESCE(review.payable_total, extraction.payable_total) AS matched_total,
-                          COALESCE(review.currency, extraction.currency) AS matched_currency
+                          COALESCE(review.currency, extraction.currency) AS matched_currency,
+                          project.name AS matched_project_name
                    FROM receipt_duplicate_matches dup_match
                    JOIN media_files matched ON matched.id = CASE
                        WHEN dup_match.candidate_media_id = :id THEN dup_match.matched_media_id
                        ELSE dup_match.candidate_media_id END
                    JOIN telegram_messages source ON source.id = matched.telegram_message_id
                    LEFT JOIN receipt_reviews review ON review.media_file_id = matched.id
+                   LEFT JOIN projects project ON project.id = COALESCE(review.project_id, matched.project_id)
                    LEFT JOIN LATERAL (
                        SELECT candidate.payable_total, candidate.currency FROM receipt_extractions candidate
                        WHERE candidate.media_file_id = matched.id ORDER BY candidate.created_at DESC LIMIT 1
@@ -154,6 +156,7 @@ def get_receipt_detail(media_id: int) -> dict[str, Any]:
             {"match_id": int(match["id"]), "media_id": int(match["matched_media_id"] if int(match["candidate_media_id"]) == media_id else match["candidate_media_id"]),
              "message_id": int(match["matched_message_id"]), "sent_at": match["matched_sent_at"].isoformat(),
              "similarity_score": float(match["similarity_score"]), "reasons": match["match_reasons"],
+             "project_name": match["matched_project_name"],
              "payable_total": str(match["matched_total"]) if match["matched_total"] is not None else None,
              "currency": match["matched_currency"].strip() if match["matched_currency"] else None}
             for match in duplicate_matches

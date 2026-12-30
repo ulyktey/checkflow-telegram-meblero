@@ -150,6 +150,14 @@ h1 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
 .model-candidate { grid-column: 1 / -1; margin: 0; color: #778399; font-size: 10px; }
 .review-actions { grid-column: 1 / -1; }
 .duplicate-resolution { display: grid; gap: 10px; margin-top: 16px; padding: 13px; border: 1px solid #f0dfcb; border-radius: 11px; background: #fffaf4; }
+.duplicate-candidate { display: grid; gap: 12px; padding: 12px; border: 1px solid #eadfd2; border-radius: 9px; background: white; }
+.duplicate-resolution .duplicate-choice { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.5; }
+.duplicate-resolution .duplicate-choice input { width: auto; min-height: 0; margin-top: 4px; }
+.duplicate-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.duplicate-comparison figure { min-width: 0; margin: 0; }
+.duplicate-comparison figcaption { margin-bottom: 6px; color: #35425a; font-size: 12px; font-weight: 650; }
+.duplicate-comparison a { display: block; height: 320px; overflow: auto; border: 1px solid #e4e9f0; border-radius: 8px; background: #f4f6f8; }
+.duplicate-comparison img { display: block; width: 100%; height: auto; }
 .review-history { margin-top: 22px; border-top: 1px solid #edf0f4; padding-top: 14px; }
 .review-history h4 { margin: 0 0 10px; color: #35425a; font-size: 13px; }
 .review-history p { color: #8a94a4; font-size: 11px; }
