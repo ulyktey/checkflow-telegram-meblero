@@ -220,6 +220,7 @@ function App() {
   const [projects, setProjects] = React.useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = React.useState<number | null>(null);
   const [textReceiptAssignments, setTextReceiptAssignments] = React.useState<Record<number, string>>({});
+  const [imageReceiptAssignments, setImageReceiptAssignments] = React.useState<Record<number, string>>({});
   const [clientPaymentAssignments, setClientPaymentAssignments] = React.useState<Record<number, string>>({});
   const [showProjectCreate, setShowProjectCreate] = React.useState(false);
   const [renamingProjectId, setRenamingProjectId] = React.useState<number | null>(null);
@@ -1232,6 +1233,19 @@ function App() {
                     });
                   }}><label>{editingOriginalReceiptLabel === null ? "Новий лейбл" : "Змінити лейбл"}<input value={newReceiptLabel} onChange={(event) => setNewReceiptLabel(event.target.value)} maxLength={80} placeholder="Наприклад, матеріали" autoFocus /></label><button className="button button-primary" type="submit" disabled={busy || !newReceiptLabel.trim()}>Зберегти</button><button className="button button-secondary" type="button" onClick={() => { setLabelEditingKey(null); setEditingOriginalReceiptLabel(null); setNewReceiptLabel(""); }}>Скасувати</button></form> : <button className="button button-secondary" type="button" onClick={() => { setLabelEditingKey(receiptKey); setEditingOriginalReceiptLabel(null); setNewReceiptLabel(""); }}>Додати лейбл</button>}
                   {receipt.source_type === "image" && receipt.media_id !== null && <>
+                    <div className="receipt-reassign">
+                      <label htmlFor={`reassign-image-${receipt.media_id}`}>Перенести до проєкту
+                        <select id={`reassign-image-${receipt.media_id}`} value={imageReceiptAssignments[receipt.media_id] ?? String(selectedProjectId)} onChange={(event) => setImageReceiptAssignments((current) => ({ ...current, [receipt.media_id!]: event.target.value }))}>
+                          <option value="">Оберіть проєкт</option>{projects.filter((project) => !project.is_archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                        </select>
+                      </label>
+                      <button className="button button-secondary" disabled={busy || !imageReceiptAssignments[receipt.media_id] || imageReceiptAssignments[receipt.media_id] === String(selectedProjectId)} onClick={() => void act(async () => {
+                        await api(`/api/v1/receipts/${receipt.media_id}`, { method: "PATCH", body: JSON.stringify({ project_id: Number(imageReceiptAssignments[receipt.media_id!]) }) }, csrfToken);
+                        await Promise.all([refreshReviewQueue(), refreshProjectData(), refreshProjectSummaries(), refreshSelectedProjectReceipts()]);
+                        setImageReceiptAssignments((current) => { const next = { ...current }; delete next[receipt.media_id!]; return next; });
+                        setMessage("Чек перенесено до іншого проєкту.");
+                      })}>Перенести</button>
+                    </div>
                     <button className="button button-secondary" onClick={() => void openReview(receipt.media_id!, true)}>Перевірити чек</button>
                     {receipt.status !== "rejected" && <button className="button button-danger-quiet" disabled={busy} onClick={() => rejectProjectReceipt(receipt.media_id!)}>Відхилити</button>}
                   </>}
