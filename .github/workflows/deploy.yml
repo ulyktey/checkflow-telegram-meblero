@@ -133,6 +133,17 @@ jobs:
           ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
             "bash '$remote_tmp/deploy-vps.sh' '$DEPLOY_PATH' '$GITHUB_SHA' '$remote_tmp/compose.yaml' '$remote_tmp/migrations'; result=\$?; rm -rf '$remote_tmp'; exit \$result"
 
+      - name: Check existing receipt numbers
+        if: github.event.head_commit.message == 'Compare document numbers and check existing duplicates'
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST || secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || secrets.DEPLOY_PATH }}
+        run: |
+          test -n "$DEPLOY_PATH"
+          ssh -i "$HOME/.ssh/deploy_key" -o IdentitiesOnly=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+            "cd '$DEPLOY_PATH' && docker compose exec -T worker python -m worker.backfill_document_numbers --apply --limit 100000"
+
       - name: Remove GHCR credentials from VPS
         if: always()
         env:

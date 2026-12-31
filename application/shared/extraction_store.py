@@ -88,6 +88,7 @@ def save_extraction(
                 "raw_output": json.dumps(result["raw_output"], ensure_ascii=False),
             },
         )
+        _resolve_number_mismatches(connection, int(job["media_file_id"]))
         _record_possible_duplicates(connection, int(job["media_file_id"]), schema_version)
         _auto_confirm_if_ready(connection, int(job["media_file_id"]), schema_version)
         updated = connection.execute(
@@ -172,6 +173,13 @@ def _record_possible_duplicates(connection, media_file_id: int, schema_version: 
                  ON other_extraction.payable_total = current_extraction.payable_total
                 AND upper(btrim(other_extraction.currency)) = upper(btrim(current_extraction.currency))
                 AND other_extraction.receipt_date = current_extraction.receipt_date
+                 AND NOT COALESCE((
+                    COALESCE(current_extraction.receipt_breakdown->0->'document_identity'->>'kind', '') <> ''
+                    AND current_extraction.receipt_breakdown->0->'document_identity'->>'kind' = other_extraction.receipt_breakdown->0->'document_identity'->>'kind'
+                    AND COALESCE(current_extraction.receipt_breakdown->0->'document_identity'->>'number', '') <> ''
+                    AND COALESCE(other_extraction.receipt_breakdown->0->'document_identity'->>'number', '') <> ''
+                    AND current_extraction.receipt_breakdown->0->'document_identity'->>'number' <> other_extraction.receipt_breakdown->0->'document_identity'->>'number'
+                ), false)
                JOIN media_files other_media ON other_media.id = other_extraction.media_file_id
                WHERE current_extraction.media_file_id = :candidate_id
                  AND current_extraction.schema_version = :schema_version
@@ -195,6 +203,28 @@ def _record_possible_duplicates(connection, media_file_id: int, schema_version: 
         ),
         {"candidate_id": media_file_id, "schema_version": schema_version},
     )
+
+
+def _resolve_number_mismatches(connection, media_file_id: int) -> set[int]:
+    """Clear only unresolved automatic matches after both numbers become available."""
+    rows = connection.execute(text("""UPDATE receipt_duplicate_matches match
+        SET status = 'not_duplicate', resolved_by_subject = 'system:document-number',
+            resolved_by_email = 'automatic@receipt-inbox.local', resolved_at = now(), updated_at = now()
+        FROM receipt_extractions left_extraction, receipt_extractions right_extraction
+        WHERE match.status = 'possible'
+          AND :media_id IN (match.candidate_media_id, match.matched_media_id)
+          AND left_extraction.media_file_id = match.candidate_media_id
+          AND right_extraction.media_file_id = match.matched_media_id
+          AND left_extraction.schema_version = :schema_version
+          AND right_extraction.schema_version = :schema_version
+          AND COALESCE(left_extraction.receipt_breakdown->0->'document_identity'->>'kind', '') <> ''
+          AND left_extraction.receipt_breakdown->0->'document_identity'->>'kind' = right_extraction.receipt_breakdown->0->'document_identity'->>'kind'
+          AND COALESCE(left_extraction.receipt_breakdown->0->'document_identity'->>'number', '') <> ''
+          AND COALESCE(right_extraction.receipt_breakdown->0->'document_identity'->>'number', '') <> ''
+          AND left_extraction.receipt_breakdown->0->'document_identity'->>'number' <> right_extraction.receipt_breakdown->0->'document_identity'->>'number'
+        RETURNING match.candidate_media_id, match.matched_media_id"""),
+        {"media_id": media_file_id, "schema_version": "receipt-v2"}).all()
+    return {int(value) for row in rows for value in row}
 
 
 def list_extractions(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
