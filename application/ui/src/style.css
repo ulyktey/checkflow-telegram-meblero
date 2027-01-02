@@ -324,3 +324,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .report-result-row { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid #e2e8ef; }
 .report-result-total { font-size: 1.15em; font-weight: 700; }
 
+@media (max-width: 600px) {
+  .unassigned-item .assign-row { flex-wrap: wrap; }
+  .unassigned-item .assign-row select { flex-basis: 100%; }
+}
